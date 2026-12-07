@@ -8459,8 +8459,8 @@ class SealStamper:
         _dk_lbl.pack(side="left")
         ttk.Separator(top, orient="horizontal").pack(fill="x", pady=(2, 1))
 
-        # 卡片③：PDF 拆分（骑马钉拼版行合并在本卡片内，上下两行）
-        top = self._param_card(funcbar, "PDF 拆分")
+        # 卡片③：PDF 拆分 + 骑马钉拼版（同一卡片，上下两行，不带标题）
+        top = self._param_card(funcbar, "")
 
         # 行6b：PDF拆分（一行：PDF + 每N页 + 拆分 + 导入PDF文件 + 路径框 + 清除导入）
         self.split_pdf_path = None
@@ -8867,9 +8867,10 @@ class SealStamper:
         inner = tk.Frame(wrap, bg=C_BG)
         inner.pack(side="left", fill="both", expand=True, padx=(10, 10),
                    pady=(8, 8))
+        # 标题为空时仍保留标题行高度，维持卡片内部的上下留白（视觉缝隙）
         tk.Label(inner, text=title, bg=C_BG, fg=C_PRIMARY,
                  font=("Microsoft YaHei UI", 10, "bold"),
-                 anchor="w").pack(fill="x", pady=(0, 4)) if title else None
+                 anchor="w").pack(fill="x", pady=(0, 4))
         body = ttk.Frame(inner)
         body.pack(fill="x")
         return body
