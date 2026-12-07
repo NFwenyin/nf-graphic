@@ -9,17 +9,21 @@ CDR 版本转换等功能。
 - 安装版（推荐，支持自动更新）：在本仓库 `Releases` 页面下载 `NF-Graphic-Setup.exe`
 - 安装版启动后会自动检查更新，也可在软件左侧栏点击「检查更新」手动检测
 
-## 自动更新机制
+## 自动更新机制（增量更新）
 
 | 项目 | 值 |
 | --- | --- |
 | 更新源 | GitHub Releases（公开仓库，匿名可读） |
 | 仓库 | NFwenyin/nf-graphic |
 | 版本检测 | 读取 `releases/latest` 跳转解析 `vX.Y.Z`，失败退回 `api.github.com` |
-| 下载地址 | `https://github.com/NFwenyin/nf-graphic/releases/latest/download/NF-Graphic-Setup.exe` |
-| Release 资产名 | `NF-Graphic-Setup.exe`（固定别名，永远指向最新安装包） |
-| 安装方式 | 下载 → 校验 MZ 头 → 批处理静默安装（/VERYSILENT）→ 自动拉起新版 |
+| 更新清单 | `update-manifest.json`（全部文件路径 / 大小 / SHA256，增量包信息） |
+| 增量包 | `NF-Graphic-Patch-X.Y.Z.zip`，只包含新增或有变化的文件 |
+| 完整安装包 | `NF-Graphic-Setup.exe`（固定别名，首次安装或增量失败时兜底） |
+| 增量判定 | 逐个比对本地安装目录与清单，只下载、只覆盖变化的文件，未改动文件跳过 |
+| 应用方式 | 提权批处理：robocopy 覆盖变化文件 → 删除废弃文件 → 自动重启新版 |
 | 版本规则 | 主.次.修，数字分段比较，远端大于本地才提示 |
+
+> 安装目录使用固定 exe 名 `NF Graphic.exe`，升级不会改变快捷方式与启动路径。
 
 ## 目录结构
 
