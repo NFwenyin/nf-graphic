@@ -9,6 +9,10 @@ build/
 # 本机机密
 .token
 
+# 发布产物（清单 / 增量包 / 日志）
+update-manifest.json
+NF-Graphic-Patch-*.zip
+
 # 源码备份
 源码备份/
 __pycache__/
