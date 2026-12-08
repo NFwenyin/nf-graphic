@@ -19,7 +19,7 @@ import tempfile
 import time
 import zipfile
 
-APP_VERSION = "9.0.4"
+APP_VERSION = "9.0.5"
 
 GITHUB_OWNER = "NFwenyin"
 GITHUB_REPO = "nf-graphic"
@@ -273,16 +273,33 @@ set LOG=__LOG__
 echo [%date% %time%] rollout start pid=%PID% >> %LOG%
 
 rem 等旧进程退出：最多 60 秒
+rem 注意：只等 PID 不够——用户可能重新打开了程序，或 PyInstaller 子进程还活着，
+rem 这时 exe 仍被锁定，copy 会报「另一个程序正在使用此文件」。
+rem 所以要再等「同名进程全部消失」，才能确保 exe 句柄真的释放。
+rem 总等待上限 30 轮 × 2 秒 = 60 秒（两个阶段共用同一个计数器，不会叠加成 120 秒）
 set /a n=0
 :wait
+if !n! GEQ 30 goto copy
 tasklist /FI "PID eq %PID%" 2>nul | find "%PID%" >nul
-if errorlevel 1 goto copy
+if errorlevel 1 goto waitname
 set /a n+=1
-if !n! GEQ 60 goto copy
 ping -n 2 127.0.0.1 >nul
 goto wait
 
+:waitname
+rem 同名进程（用户又开了一个）也要等它退出
+if !n! GEQ 30 goto copy
+tasklist /FI "IMAGENAME eq __EXENAME__" 2>nul | find /I "__EXENAME__" >nul
+if errorlevel 1 goto copy
+set /a n+=1
+ping -n 2 127.0.0.1 >nul
+goto waitname
+
 :copy
+rem 走到这里说明进程已退或已超时。如果用户中途又打开了程序，exe 仍被锁定，
+rem 直接强制结束同名实例（用户已点了更新，这比让更新失败更合理）。
+taskkill /F /IM "__EXENAME__" >nul 2>&1
+ping -n 2 127.0.0.1 >nul
 echo [%date% %time%] old process gone, copying >> %LOG%
 copy /Y "%SRC%" "%DST%" >> %LOG% 2>&1
 if errorlevel 1 (
@@ -356,6 +373,7 @@ def apply_patch(zip_path: str) -> bool:
         body = (_ROLLOUT.replace("__SRC__", new_exe)
                 .replace("__DST__", exe_path())
                 .replace("__PID__", str(os.getpid()))
+                .replace("__EXENAME__", os.path.basename(exe_path()))
                 .replace("__LOG__", rollout_log_path()))
         with open(bat, "w", encoding="mbcs", errors="replace") as fh:
             fh.write(body)
