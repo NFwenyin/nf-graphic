@@ -18,6 +18,7 @@ import json
 import os
 import re
 import sys
+import subprocess
 import time
 import urllib.error
 import urllib.parse
@@ -177,13 +178,17 @@ def build(force_full: bool = False) -> dict:
         man["installer"] = {"name": os.path.basename(full_zip),
                             "size": os.path.getsize(full_zip),
                             "sha256": _sha(full_zip)}
-        # 若已编译 Inno 安装包，一并纳入（v8 更新器只认 NF-Graphic-Setup.exe）
-        setup = find_setup(ver)
-        if setup:
-            man["setup"] = {"name": SETUP_ASSET,
-                            "size": os.path.getsize(setup),
-                            "sha256": _sha(setup),
-                            "path": setup}
+    # 安装包每次都要带：跨版本 / 指纹变化 / v8 老用户都靠它，
+    # 只有补丁时才不用下它。缺了它，非 base_version 的用户就无法自动更新。
+    setup = find_setup(ver)
+    if setup:
+        man["setup"] = {"name": SETUP_ASSET,
+                        "size": os.path.getsize(setup),
+                        "sha256": _sha(setup),
+                        "path": setup}
+    else:
+        print("  !! 未找到 %s 的安装包，跨版本用户将无法自动更新" % ver)
+        print("     请先编译：ISCC.exe \"NF Graphic v9.0.1 安装脚本.iss\"")
 
     man_path = os.path.join(out, "NFGraphic-Manifest.json")
     with open(man_path, "w", encoding="utf-8") as fh:
@@ -230,17 +235,39 @@ def _gh(method: str, url: str, data=None, raw=None):
 
 
 def upload_asset(upload_url: str, path: str, name: str = None):
-    """上传单个资产（替换 upload_url 模板里的 {?name,label}）。
+    """上传单个资产。name 可强制指定资产名。
 
-    name 可强制指定资产名：GitHub 会把中文/空格规范化成点号
-    （"NF Graphic v9.0.2 安装版.exe" → "NF.Graphic.v9.0.2.exe"），
-    v8 更新器按 NF-Graphic-Setup.exe 找资产，所以必须显式传别名。
+    为什么用 curl 而不是 urllib：565MB 的安装包走 urllib 时，
+    http.client 在写 socket 阶段会超时（代理环境尤其明显），
+    且一次性读进内存开销大。curl 原生流式发送 + 自动重试，稳得多。
+
+    name 必传的原因：GitHub 会把中文/空格规范化成点号
+    （"NF Graphic v9.0.5 安装版.exe" → "NF.Graphic.v9.0.5.exe"），
+    v8 更新器按 NF-Graphic-Setup.exe 找资产，必须显式指定别名。
     """
     name = name or os.path.basename(path)
     url = upload_url.split("{")[0] + "?name=" + urllib.parse.quote(name)
-    with open(path, "rb") as fh:
-        raw = fh.read()
-    return _gh("POST", url, raw=raw)
+    size = os.path.getsize(path)
+    cmd = ["curl", "-sS", "--fail", "--retry", "3", "--retry-delay", "2",
+           "-X", "POST",
+           "-H", "Authorization: Bearer %s" % token(),
+           "-H", "Content-Type: application/octet-stream",
+           "-H", "User-Agent: NFStudio-Release",
+           "--data-binary", "@" + path,
+           "-w", "\n%{http_code}",
+           url]
+    try:
+        out = subprocess.run(cmd, capture_output=True, text=True,
+                             encoding="utf-8", errors="replace", timeout=3600)
+    except subprocess.TimeoutExpired:
+        raise SystemExit("上传超时（>60 分钟）：%s" % name)
+    body = (out.stdout or "").strip()
+    code = body.rsplit("\n", 1)[-1].strip() if body else ""
+    if out.returncode != 0 or code not in ("200", "201"):
+        raise SystemExit("上传失败 %s（curl=%s http=%s）\n%s\n%s"
+                         % (name, out.returncode, code,
+                            (out.stderr or "")[:300], body[:300]))
+    return True
 
 
 def push(rel: dict):
@@ -274,7 +301,6 @@ def push(rel: dict):
     setup_pairs = []
     if rel["manifest"].get("setup"):
         setup_pairs.append((rel["manifest"]["setup"]["path"], SETUP_ASSET))
-        files = [p for p in files if p != rel["manifest"]["setup"]["path"]]
     for p, forced in [(f, None) for f in files] + setup_pairs:
         nm = forced or os.path.basename(p)
         if nm in existing:

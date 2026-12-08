@@ -472,7 +472,17 @@ def check(current: str = None):
     # 那条路需要额外的解压覆盖逻辑，目前没实现，不要拿它当安装器跑。
     ins = man.get("setup") or ins
     name = ins.get("name") or INSTALLER_ASSET
-    aid = (latest.get("assets") or {}).get(name, (None, 0))[0]
+    assets = latest.get("assets") or {}
+    if name not in assets and INSTALLER_ASSET in assets:
+        # manifest 里写的名字和线上资产对不上时，回退到固定别名
+        log("setup %r not in assets, fallback to %s" % (name, INSTALLER_ASSET))
+        name = INSTALLER_ASSET
+        ins = dict(ins, name=name, size=assets[name][1] if assets[name][1] else ins.get("size"))
+    if name not in assets:
+        log("no installer asset for %s (assets=%s)" % (far, list(assets)))
+        return {"kind": "error", "version": far,
+                "reason": "新版本没有完整安装包，请联系作者重新发布"}
+    aid = assets.get(name, (None, 0))[0]
     urls = []
     if aid:
         urls.append(("api-asset", "%s/releases/assets/%s" % (_API, aid),
