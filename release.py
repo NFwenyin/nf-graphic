@@ -247,7 +247,6 @@ def upload_asset(upload_url: str, path: str, name: str = None):
     """
     name = name or os.path.basename(path)
     url = upload_url.split("{")[0] + "?name=" + urllib.parse.quote(name)
-    size = os.path.getsize(path)
     cmd = ["curl", "-sS", "--fail", "--retry", "3", "--retry-delay", "2",
            "-X", "POST",
            "-H", "Authorization: Bearer %s" % token(),

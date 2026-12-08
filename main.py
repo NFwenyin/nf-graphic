@@ -7,6 +7,7 @@ import sys
 
 from PySide6.QtCore import QObject, QRectF, Qt, Signal
 from PySide6.QtGui import QPainter
+from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
     QApplication, QFileDialog, QHBoxLayout, QLabel, QMainWindow, QMessageBox,
     QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
@@ -467,6 +468,54 @@ class StatusBar(QWidget):
 
 
 # ------------------------------------------------------------------ 主窗口
+# 窗口自适应：实测界面最小需求为 1240×616，故 1280×800 作为可行下限。
+# 布局里大量元素是固定像素（导航栏 56、下拉框 84~238 等），等比缩放会让小屏挤压、
+# 大屏过度拉伸，所以改为「按屏幕档位给尺寸」：取基准窗口与屏幕可用区的较小值，
+# 再夹到 [1280×800, 1600×1000] 区间内。
+_DESIGN_W, _DESIGN_H = 3440, 1440        # 基准屏幕（21:9）
+_BASE_WIN_W, _BASE_WIN_H = 1600, 1000    # 基准屏下的窗口尺寸
+_MIN_WIN_W, _MIN_WIN_H = 1280, 800       # 可行下限（实测界面最小需求 1240×616）
+
+
+def fit_window_size():
+    """按当前屏幕可用区域算出合适的窗口尺寸。
+
+    规则：
+      1. 上限是基准窗口 1600×1000，不随大屏无限放大（界面元素是固定像素，
+         放大只会多出无意义的空白）；
+      2. 若屏幕放不下，按可用区比例收缩到能放下为止；
+      3. 下限夹到 1280×800，低于此界面会挤压；屏幕本身更小时才允许再降。
+    返回 (宽, 高)。
+    """
+    screen = QGuiApplication.primaryScreen()
+    if screen is None:
+        return _BASE_WIN_W, _BASE_WIN_H
+
+    avail = screen.availableGeometry()       # 已排除任务栏
+    aw, ah = avail.width(), avail.height()
+    # 离屏/虚拟屏幕可能报告极小尺寸（如 800×800），此时回落基准尺寸，
+    # 免得真机上窗口开得只有巴掌大
+    if aw < _MIN_WIN_W or ah < _MIN_WIN_H:
+        return _BASE_WIN_W, _BASE_WIN_H
+
+    # 预留 7% 边距，避免窗口紧贴屏幕边缘（实测这个比例观感最好）
+    usable_w = int(aw * 0.93)
+    usable_h = int(ah * 0.93)
+
+    # 默认取基准窗口；放不下时等比收缩
+    w, h = _BASE_WIN_W, _BASE_WIN_H
+    if w > usable_w or h > usable_h:
+        k = min(usable_w / float(_BASE_WIN_W), usable_h / float(_BASE_WIN_H))
+        w, h = int(w * k), int(h * k)
+
+    # 夹到可行区间：下限 1280×800，但屏幕本身更小时以屏幕为准
+    w = max(w, min(_MIN_WIN_W, usable_w))
+    h = max(h, min(_MIN_WIN_H, usable_h))
+    w = min(w, usable_w)
+    h = min(h, usable_h)
+    return w, h
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -476,8 +525,10 @@ class MainWindow(QMainWindow):
         except Exception:
             _ver = "9.0.0"
         self.setWindowTitle("NF Graphic v%s" % _ver)
-        self.resize(1600, 1000)
-        self.setMinimumSize(1280, 820)
+        win_w, win_h = fit_window_size()
+        self.resize(win_w, win_h)
+        # 最小尺寸跟随屏幕：小屏不强行要 1280 宽，否则窗口比屏幕还大
+        self.setMinimumSize(min(_MIN_WIN_W, win_w), min(_MIN_WIN_H, win_h))
         self.state = AppState()
         self._pages = {}
 
