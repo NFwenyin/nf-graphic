@@ -4,6 +4,7 @@ dist/
 dist_*/
 out/
 out_release/
+out_installer/
 *.spec.bak
 
 # Python

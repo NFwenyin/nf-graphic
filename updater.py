@@ -19,7 +19,7 @@ import tempfile
 import time
 import zipfile
 
-APP_VERSION = "9.0.1"
+APP_VERSION = "9.0.2"
 
 GITHUB_OWNER = "NFwenyin"
 GITHUB_REPO = "nf-graphic"
@@ -27,7 +27,7 @@ GITHUB_REPO = "nf-graphic"
 # 资产固定别名（全 ASCII）：GitHub 会对中文/空格资产名做规范化，原名下载会 404
 MANIFEST_ASSET = "NFGraphic-Manifest.json"
 PATCH_PREFIX = "NFGraphic-Patch-"
-INSTALLER_ASSET = "NF-Studio-Setup.exe"
+INSTALLER_ASSET = "NF-Graphic-Setup.exe"
 
 UPDATE_DIR = os.path.join(os.environ.get("LOCALAPPDATA") or tempfile.gettempdir(),
                           "NFStudioUpdater")
@@ -84,7 +84,7 @@ def installer_installed() -> bool:
                 try:
                     with winreg.OpenKey(
                             root, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"
-                            r"\{9E4A72C1-3B58-4D6E-A1F0-NFSTUDIO90001}_is1",
+                            r"\{8F3C1D92-6A4B-4E7F-9C21-NFGRAPHIC6380}_is1",
                             0, winreg.KEY_READ | view) as k:
                         winreg.QueryValueEx(k, "DisplayVersion")
                         return True
