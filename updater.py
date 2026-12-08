@@ -19,7 +19,7 @@ import tempfile
 import time
 import zipfile
 
-APP_VERSION = "9.0.2"
+APP_VERSION = "9.0.3"
 
 GITHUB_OWNER = "NFwenyin"
 GITHUB_REPO = "nf-graphic"
@@ -374,6 +374,13 @@ def run_installer(setup_exe: str) -> bool:
     变成"新版装到新目录、旧目录还在"，用户就得维护两份。
     显式传当前 exe 所在目录，保证永远是就地覆盖。
     """
+    if not setup_exe or not os.path.isfile(setup_exe):
+        log("installer missing: %r" % (setup_exe,))
+        return False
+    if not setup_exe.lower().endswith(".exe"):
+        # 下到的是 zip 之类的包：不能当安装器跑（v9 暂未实现 zip 全量覆盖）
+        log("installer is not an exe: %s" % setup_exe)
+        return False
     args = [setup_exe, "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART"]
     here = app_dir()
     if here and os.path.isdir(here):
@@ -442,6 +449,10 @@ def check(current: str = None):
                 "reason": "增量更新 %d MB" % max(1, int(pat.get("size") or 0) // 1048576)}
 
     # 其余情况一律全量（跨版本 / 上次是依赖级更新 / 便携运行）
+    # 优先用真正的 Inno 安装包（setup）：能静默卸载旧版并装到原目录，
+    # 也兼容从 v8 安装版升级过来的用户。manifest 里 installer 是 zip，
+    # 那条路需要额外的解压覆盖逻辑，目前没实现，不要拿它当安装器跑。
+    ins = man.get("setup") or ins
     name = ins.get("name") or INSTALLER_ASSET
     aid = (latest.get("assets") or {}).get(name, (None, 0))[0]
     urls = []

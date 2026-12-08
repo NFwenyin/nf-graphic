@@ -542,6 +542,8 @@ class IdPhotoPage(DocToolPage):
             self._on_tone()            # 底色换了，肤色按新成品再对齐一次
         self._sync_empty_preview()     # 没有成品时预览窗底色也跟着变
         self._render()
+        if any(it.get("out") is not None for it in self.items):
+            self._fill_grid(force=True)   # 换底色后缩略图同步换色
         self._sync_footer()
         self.info_update("已换底色（%s），未重新抠图" % self._bg_name())
 
@@ -818,6 +820,8 @@ class IdPhotoPage(DocToolPage):
         # 出完成品：如果开着肤色校准，按新成品重新对齐一遍
         if self.chk_tone.isChecked():
             self._on_tone()
+        # 成品已换底：缩略图墙必须强制重建，否则还是导入时的原图
+        self._fill_grid(force=True)
         self._render()
         self._sync_footer()
         if ok:
@@ -1155,13 +1159,18 @@ class IdPhotoPage(DocToolPage):
             self.grid.set_selected(self.idx)
             return
         self._grid_n = n
-        entries = [(self._thumb_of(it["src"], (120, 120)), it["name"], "")
+        # 缩略图优先显示成品（已换底的人像），没成品时回退原图——
+        # 与 v8 一致：处理完一眼就能看出每张换成了什么底色。
+        entries = [(self._thumb_of(it.get("tone") or it.get("out") or it["src"],
+                                   (120, 120)), it["name"], "")
                    for it in self.items]
         self.grid.set_items(entries)
         self.grid.set_selected(self.idx)
 
     @staticmethod
     def _thumb_of(img, size=(120, 120)):
+        if hasattr(img, "convert"):
+            img = img.convert("RGB")
         w, h = img.size
         k = min(size[0] / w, size[1] / h)
         show = img.resize((max(1, int(w * k)), max(1, int(h * k))), Image.LANCZOS)
