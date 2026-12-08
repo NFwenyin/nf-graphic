@@ -150,10 +150,12 @@ class IdPhotoPage(DocToolPage):
         # 右下角「导出全部成品」已取消：统一走右上角全局「导出文件」（调 export()）。
         # 导入图片 / 清除全部 竖排在「开始处理」上方，三个按钮都占满整行。
         self.add_footer("请先导入照片", "开始处理", self.process, icon="play",
-                        stack=[("导入图片", self.pick, True),
-                               ("清除全部", self.clear, False)])
-        self.btn_imp = self._stack_btns[0]
-        self.btn_clr = self._stack_btns[1]
+                        stack=[("清除全部", self.clear, False),
+                               ("刷新", self.refresh_thumbs, False),
+                               ("导入图片", self.pick, True)])
+        self.btn_clr = self._stack_btns[0]
+        self.btn_refresh = self._stack_btns[1]
+        self.btn_imp = self._stack_btns[2]
         # 顶栏 DPI / 颜色模式 / 导出目录一变，本页底部信息栏立刻跟着刷新
         try:
             self.state.changed.connect(self._on_global_changed)
@@ -968,9 +970,11 @@ class IdPhotoPage(DocToolPage):
                 it["out"] = res
         except Exception:
             pass
-        # 只更新预览窗这一张，缩略图墙与列表保持不动
+        # 只更新预览窗这一张 + 对应的那一个缩略图格子，
+        # 不重建整墙（重建会卡，拖动时每帧都跑不起）
         self.canvas.set_image(self._fit_pix(it.get("out")))
         self.canvas.update()
+        self._refresh_thumb(it)
 
     def _reset_adjust(self):
         it = self._current()
@@ -1151,6 +1155,33 @@ class IdPhotoPage(DocToolPage):
         self._tone_note = ("肤色分析：平均偏差 %.1f · %s"
                            % (avg, "整批一致" if avg < 12 else "建议启用校准"))
         self._push_status()
+
+    def refresh_thumbs(self):
+        """手动刷新缩略图墙：重建全部格子，显示当前成品/底色。
+
+        用途：拖动缩略图墙前如果发现某格还是旧图，点一下这里即可全部同步。
+        """
+        self._fill_grid(force=True)
+        self._render()
+        self.info_update("缩略图已刷新")
+
+    def _refresh_thumb(self, it):
+        """只重画 it 对应那一格缩略图，不重建整墙。
+
+        拖动/缩放人物、换底色都走这里——既保证缩略图跟手，又不会因为
+        重建整墙（1251 个依赖 + 全量缩略图转换）把界面拖卡。
+        """
+        try:
+            i = self.items.index(it)
+        except ValueError:
+            return
+        if not (0 <= i < len(self.grid._cells)):
+            return
+        cell = self.grid._cells[i]
+        box = getattr(self.grid, "_cur_box", 120)
+        cell._pix = self._thumb_of(it.get("tone") or it.get("out") or it["src"],
+                                   (box, box))
+        cell.update()
 
     def _fill_grid(self, force: bool = False):
         """刷新缩略图墙。张数没变且非强制时，只改选中态，不重建缩略图。"""
