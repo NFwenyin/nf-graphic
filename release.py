@@ -19,6 +19,9 @@ import os
 import re
 import sys
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -30,6 +33,8 @@ STATE = os.path.join(HERE, "release_state.json")   # 记录上一版指纹，用
 TOKEN_FILE = r"E:\NF Graphic\.token"
 
 OWNER, REPO = "NFwenyin", "nf-graphic"
+SETUP_ASSET = "NF-Graphic-Setup.exe"    # 固定别名：v8 更新器只认这个名字
+INSTALLER_DIR = os.path.join(HERE, "out_installer")
 API = "https://api.github.com/repos/%s/%s" % (OWNER, REPO)
 
 
@@ -74,6 +79,17 @@ def internal_fingerprint(pkg: str) -> str:
             h.update(("%s:%d\n" % (rel, sz)).encode("utf-8"))
             n += 1
     return h.hexdigest(), n
+
+
+def find_setup(ver: str):
+    """在 out_installer 下找本次版本的 Inno 安装包（ISCC 的产物）。"""
+    if not os.path.isdir(INSTALLER_DIR):
+        return None
+    cands = [os.path.join(INSTALLER_DIR, n) for n in os.listdir(INSTALLER_DIR)
+             if n.lower().endswith(".exe") and ver in n]
+    if not cands:
+        return None
+    return max(cands, key=os.path.getmtime)
 
 
 def load_state() -> dict:
@@ -139,6 +155,8 @@ def build(force_full: bool = False) -> dict:
         "internal_files": nfiles,
         "patch": {"name": patch_name, "size": patch_size, "sha256": _sha(patch_path)},
         "installer": None,
+        # Inno 安装包（v8 老用户的升级入口，资产名固定 NF-Graphic-Setup.exe）
+        "setup": None,
     }
 
     # 全量：把 onedir 打成 zip（Inno 安装包另行编译，这里先出可分发包）
@@ -159,6 +177,13 @@ def build(force_full: bool = False) -> dict:
         man["installer"] = {"name": os.path.basename(full_zip),
                             "size": os.path.getsize(full_zip),
                             "sha256": _sha(full_zip)}
+        # 若已编译 Inno 安装包，一并纳入（v8 更新器只认 NF-Graphic-Setup.exe）
+        setup = find_setup(ver)
+        if setup:
+            man["setup"] = {"name": SETUP_ASSET,
+                            "size": os.path.getsize(setup),
+                            "sha256": _sha(setup),
+                            "path": setup}
 
     man_path = os.path.join(out, "NFGraphic-Manifest.json")
     with open(man_path, "w", encoding="utf-8") as fh:
@@ -173,6 +198,9 @@ def build(force_full: bool = False) -> dict:
     if man["installer"]:
         print("全量    %s  %.1f MB" % (man["installer"]["name"],
                                       man["installer"]["size"] / 1048576))
+    if man.get("setup"):
+        print("安装包  %s  %.1f MB（v8 老用户升级入口）"
+              % (SETUP_ASSET, man["setup"]["size"] / 1048576))
     print("清单    %s" % os.path.basename(man_path))
     print("目录    %s" % out)
     return {"manifest": man, "dir": out, "mode": mode}
@@ -201,9 +229,14 @@ def _gh(method: str, url: str, data=None, raw=None):
         raise SystemExit("GitHub %s %s -> %s\n%s" % (method, url, e.code, msg[:500]))
 
 
-def upload_asset(upload_url: str, path: str):
-    """上传单个资产（替换 upload_url 模板里的 {?name,label}）。"""
-    name = os.path.basename(path)
+def upload_asset(upload_url: str, path: str, name: str = None):
+    """上传单个资产（替换 upload_url 模板里的 {?name,label}）。
+
+    name 可强制指定资产名：GitHub 会把中文/空格规范化成点号
+    （"NF Graphic v9.0.2 安装版.exe" → "NF.Graphic.v9.0.2.exe"），
+    v8 更新器按 NF-Graphic-Setup.exe 找资产，所以必须显式传别名。
+    """
+    name = name or os.path.basename(path)
     url = upload_url.split("{")[0] + "?name=" + urllib.parse.quote(name)
     with open(path, "rb") as fh:
         raw = fh.read()
@@ -237,13 +270,18 @@ def push(rel: dict):
              os.path.join(out, rel["manifest"]["patch"]["name"])]
     if rel["manifest"].get("installer"):
         files.append(os.path.join(out, rel["manifest"]["installer"]["name"]))
-    for p in files:
-        nm = os.path.basename(p)
+    # 安装包以固定别名上传：v8 更新器按 NF-Graphic-Setup.exe 找资产
+    setup_pairs = []
+    if rel["manifest"].get("setup"):
+        setup_pairs.append((rel["manifest"]["setup"]["path"], SETUP_ASSET))
+        files = [p for p in files if p != rel["manifest"]["setup"]["path"]]
+    for p, forced in [(f, None) for f in files] + setup_pairs:
+        nm = forced or os.path.basename(p)
         if nm in existing:
             _gh("DELETE", "%s/releases/assets/%d" % (API, existing[nm]))
             print("  旧资产 %s 已删除" % nm)
         print("  上传 %s (%.2f MB)…" % (nm, os.path.getsize(p) / 1048576))
-        upload_asset(r["upload_url"], p)
+        upload_asset(r["upload_url"], p, nm)
         print("    完成")
 
     print("\n发布完成：https://github.com/%s/%s/releases/tag/%s" % (OWNER, REPO, tag))
