@@ -1,0 +1,269 @@
+# -*- coding: utf-8 -*-
+"""NF Studio 发布工具：按改动面决定增量还是全量，生成清单并打包。
+
+用法（在 v9 目录下）：
+    python release.py build              只打包，产出到 out_release/[版本]/
+    python release.py build --full       强制全量（换依赖/换模型时）
+    python release.py push               build + 推 GitHub Release
+    python release.py manifest          只看当前指纹，不出包
+
+核心判断：
+    _internal 指纹变了 → 只能全量（exe 与新依赖错配必崩，文档 16.7(1)）
+    _internal 指纹没变 → 可以只发包里的 exe（约 7MB）
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import sys
+import time
+import zipfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+PKG_DIR = r"E:\NF Graphic\NF Graphic v9.0"        # 已打包好的 onedir 交付目录
+OUT_DIR = os.path.join(HERE, "out_release")
+STATE = os.path.join(HERE, "release_state.json")   # 记录上一版指纹，用于判断能否增量
+TOKEN_FILE = r"E:\NF Graphic\.token"
+
+OWNER, REPO = "NFwenyin", "nf-graphic"
+API = "https://api.github.com/repos/%s/%s" % (OWNER, REPO)
+
+
+# ---------------------------------------------------------------- 版本
+def read_version() -> str:
+    with open(os.path.join(HERE, "updater.py"), encoding="utf-8") as fh:
+        m = re.search(r'APP_VERSION\s*=\s*"([^"]+)"', fh.read())
+    return m.group(1) if m else "0.0.0"
+
+
+def token() -> str:
+    with open(TOKEN_FILE, encoding="utf-8") as fh:
+        return fh.read().strip()
+
+
+# ---------------------------------------------------------------- 指纹
+def _sha(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def internal_fingerprint(pkg: str) -> str:
+    """_internal 的「路径 + 大小」指纹。
+
+    不读内容：1.6GB 全量哈希要十几秒，而依赖/模型只要被替换，大小必然变化。
+    """
+    h = hashlib.sha256()
+    base = os.path.join(pkg, "_internal")
+    n = 0
+    for dirpath, dirnames, filenames in os.walk(base):
+        dirnames.sort()
+        for name in sorted(filenames):
+            p = os.path.join(dirpath, name)
+            rel = os.path.relpath(p, base).replace("\\", "/")
+            try:
+                sz = os.path.getsize(p)
+            except OSError:
+                continue
+            h.update(("%s:%d\n" % (rel, sz)).encode("utf-8"))
+            n += 1
+    return h.hexdigest(), n
+
+
+def load_state() -> dict:
+    try:
+        with open(STATE, encoding="utf-8") as fh:
+            return json.load(fh)
+    except Exception:
+        return {}
+
+
+def save_state(d: dict):
+    with open(STATE, "w", encoding="utf-8") as fh:
+        json.dump(d, fh, ensure_ascii=False, indent=2)
+
+
+# ---------------------------------------------------------------- 打包
+def build(force_full: bool = False) -> dict:
+    ver = read_version()
+    exe = os.path.join(PKG_DIR, "NF Graphic.exe")
+    if not os.path.isfile(exe):
+        raise SystemExit("找不到已打包的 exe：%s\n请先跑 PyInstaller。" % exe)
+
+    fp, nfiles = internal_fingerprint(PKG_DIR)
+    st = load_state()
+    prev_fp = st.get("internal_fingerprint", "")
+    prev_ver = st.get("version", "")
+
+    # 判定通道
+    if force_full or not prev_fp:
+        mode = "full"
+        why = "首次发布或强制全量" if force_full else "首次发布，无上一版指纹"
+    elif fp != prev_fp:
+        mode = "full"
+        why = "_internal 有变化（换依赖或换模型），必须全量"
+    elif ver == prev_ver:
+        raise SystemExit("版本号没变（%s）。要发新版请先改 updater.py 的 APP_VERSION。" % ver)
+    else:
+        mode = "patch"
+        why = "_internal 未变，只发 exe 增量"
+
+    out = os.path.join(OUT_DIR, ver)
+    os.makedirs(out, exist_ok=True)
+    exe_size = os.path.getsize(exe)
+    exe_sha = _sha(exe)
+
+    # 补丁包：只放 exe
+    patch_name = "NFGraphic-Patch-%s.zip" % ver
+    patch_path = os.path.join(out, patch_name)
+    with zipfile.ZipFile(patch_path, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+        z.write(exe, os.path.basename(exe))
+    patch_size = os.path.getsize(patch_path)
+
+    man = {
+        "version": ver,
+        "base_version": prev_ver,
+        "generated": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "mode": mode,
+        "reason": why,
+        "exe": os.path.basename(exe),
+        "exe_sha256": exe_sha,
+        "exe_size": exe_size,
+        "internal_fingerprint": fp[:16],
+        "internal_files": nfiles,
+        "patch": {"name": patch_name, "size": patch_size, "sha256": _sha(patch_path)},
+        "installer": None,
+    }
+
+    # 全量：把 onedir 打成 zip（Inno 安装包另行编译，这里先出可分发包）
+    full_zip = None
+    if mode == "full":
+        full_zip = os.path.join(out, "NFGraphic-Full-%s.zip" % ver)
+        print("打包全量包（1.6GB，约 1-2 分钟）…")
+        t = time.time()
+        with zipfile.ZipFile(full_zip, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
+            for dirpath, dirnames, filenames in os.walk(PKG_DIR):
+                dirnames.sort()
+                for name in sorted(filenames):
+                    p = os.path.join(dirpath, name)
+                    rel = os.path.relpath(p, PKG_DIR).replace("\\", "/")
+                    z.write(p, rel)
+        print("  完成 %.1f MB  %.0fs" % (os.path.getsize(full_zip) / 1048576,
+                                       time.time() - t))
+        man["installer"] = {"name": os.path.basename(full_zip),
+                            "size": os.path.getsize(full_zip),
+                            "sha256": _sha(full_zip)}
+
+    man_path = os.path.join(out, "NFGraphic-Manifest.json")
+    with open(man_path, "w", encoding="utf-8") as fh:
+        json.dump(man, fh, ensure_ascii=False, indent=2)
+
+    save_state({"version": ver, "internal_fingerprint": fp})
+
+    print("\n=== v%s 发布包 ===" % ver)
+    print("通道    %s（%s）" % (mode, why))
+    print("exe     %.2f MB  sha=%s…" % (exe_size / 1048576, exe_sha[:16]))
+    print("补丁    %s  %.2f MB" % (patch_name, patch_size / 1048576))
+    if man["installer"]:
+        print("全量    %s  %.1f MB" % (man["installer"]["name"],
+                                      man["installer"]["size"] / 1048576))
+    print("清单    %s" % os.path.basename(man_path))
+    print("目录    %s" % out)
+    return {"manifest": man, "dir": out, "mode": mode}
+
+
+# ---------------------------------------------------------------- 推送
+def _gh(method: str, url: str, data=None, raw=None):
+    import urllib.request
+    body = None
+    headers = {"Authorization": "Bearer %s" % token(),
+               "Accept": "application/vnd.github+json",
+               "User-Agent": "NFStudio-Release"}
+    if data is not None:
+        body = json.dumps(data).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    elif raw is not None:
+        body = raw
+        headers["Content-Type"] = "application/octet-stream"
+    req = urllib.request.Request(url, data=body, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=300) as r:
+            txt = r.read().decode("utf-8", "replace")
+            return json.loads(txt) if txt.strip().startswith(("{", "[")) else {}
+    except urllib.error.HTTPError as e:
+        msg = e.read().decode("utf-8", "replace")
+        raise SystemExit("GitHub %s %s -> %s\n%s" % (method, url, e.code, msg[:500]))
+
+
+def upload_asset(upload_url: str, path: str):
+    """上传单个资产（替换 upload_url 模板里的 {?name,label}）。"""
+    name = os.path.basename(path)
+    url = upload_url.split("{")[0] + "?name=" + urllib.parse.quote(name)
+    with open(path, "rb") as fh:
+        raw = fh.read()
+    return _gh("POST", url, raw=raw)
+
+
+def push(rel: dict):
+    ver = rel["manifest"]["version"]
+    out = rel["dir"]
+    tag = "v%s" % ver
+    print("\n=== 推送 %s ===" % tag)
+
+    # 1. 建 Release（已存在则复用）
+    try:
+        r = _gh("GET", "%s/releases/tags/%s" % (API, tag))
+        print("Release %s 已存在，复用" % tag)
+    except SystemExit:
+        r = _gh("POST", "%s/releases" % API, {
+            "tag_name": tag,
+            "name": "NF Studio v%s" % ver,
+            "body": rel["manifest"]["reason"],
+            "draft": False,
+            "prerelease": False,
+        })
+        print("Release %s 已创建" % tag)
+
+    existing = {a["name"]: a["id"] for a in r.get("assets") or []}
+
+    # 2. 上传资产（同名先删）
+    files = [os.path.join(out, "NFGraphic-Manifest.json"),
+             os.path.join(out, rel["manifest"]["patch"]["name"])]
+    if rel["manifest"].get("installer"):
+        files.append(os.path.join(out, rel["manifest"]["installer"]["name"]))
+    for p in files:
+        nm = os.path.basename(p)
+        if nm in existing:
+            _gh("DELETE", "%s/releases/assets/%d" % (API, existing[nm]))
+            print("  旧资产 %s 已删除" % nm)
+        print("  上传 %s (%.2f MB)…" % (nm, os.path.getsize(p) / 1048576))
+        upload_asset(r["upload_url"], p)
+        print("    完成")
+
+    print("\n发布完成：https://github.com/%s/%s/releases/tag/%s" % (OWNER, REPO, tag))
+
+
+# ---------------------------------------------------------------- CLI
+if __name__ == "__main__":
+    import urllib.parse  # noqa: F401  (upload_asset 里用到)
+    cmd = sys.argv[1] if len(sys.argv) > 1 else "build"
+    if cmd == "manifest":
+        fp, n = internal_fingerprint(PKG_DIR)
+        st = load_state()
+        print("当前指纹  %s… (%d 个文件)" % (fp[:16], n))
+        print("上一版    %s… (v%s)" % ((st.get("internal_fingerprint") or "无")[:16],
+                                     st.get("version") or "-"))
+        print("判定      %s" % ("可增量" if fp == st.get("internal_fingerprint")
+                              else "需全量"))
+    elif cmd == "build":
+        build(force_full="--full" in sys.argv)
+    elif cmd == "push":
+        push(build(force_full="--full" in sys.argv))
+    else:
+        print(__doc__)

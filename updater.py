@@ -1,0 +1,489 @@
+# -*- coding: utf-8 -*-
+"""NF Graphic 自动更新器（增量补丁 + 全量安装包兜底）。
+
+设计原则（详见 推送与自动更新方案选择.md）：
+  1. 只改界面 → 补丁只有那一个 7MB 的 exe，不重下 750MB 安装包；
+  2. 改了依赖/模型 → 必须走全量，不能让 exe 与 _internal 错配；
+  3. 跨版本 → manifest 的 base_version 对不上，自动回退全量；
+  4. 所有下载校验 SHA256，校验不过就丢弃，绝不拿半个文件去覆盖可执行体。
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+import zipfile
+
+APP_VERSION = "9.0.1"
+
+GITHUB_OWNER = "NFwenyin"
+GITHUB_REPO = "nf-graphic"
+
+# 资产固定别名（全 ASCII）：GitHub 会对中文/空格资产名做规范化，原名下载会 404
+MANIFEST_ASSET = "NFGraphic-Manifest.json"
+PATCH_PREFIX = "NFGraphic-Patch-"
+INSTALLER_ASSET = "NF-Studio-Setup.exe"
+
+UPDATE_DIR = os.path.join(os.environ.get("LOCALAPPDATA") or tempfile.gettempdir(),
+                          "NFStudioUpdater")
+# 实测钩子：设了才写日志，正常用户环境不写
+UPDATE_LOG = os.environ.get("NFSTUDIO_UPDATE_LOG", "")
+UPDATE_AUTO = os.environ.get("NFSTUDIO_UPDATE_AUTO", "")
+
+_API = "https://api.github.com/repos/%s/%s" % (GITHUB_OWNER, GITHUB_REPO)
+_LATEST = "%s/releases/latest" % _API
+_ALIAS = "https://github.com/%s/%s/releases/latest/download" % (GITHUB_OWNER, GITHUB_REPO)
+_TIMEOUT = 20
+
+
+# ---------------------------------------------------------------- 基础
+def log(msg: str):
+    """写实测日志（只在设了 NFSTUDIO_UPDATE_LOG 时生效）。"""
+    if not UPDATE_LOG:
+        return
+    try:
+        with open(UPDATE_LOG, "a", encoding="utf-8") as fh:
+            fh.write("[%s] %s\n" % (time.strftime("%H:%M:%S"), msg))
+    except Exception:
+        pass
+
+
+def ver_key(v) -> tuple:
+    """按数值分段比较。"9.0.10" > "9.0.9"，不能用字符串比。"""
+    parts = re.findall(r"\d+", str(v or ""))
+    return tuple(int(x) for x in parts[:4]) if parts else (0,)
+
+
+def is_packaged() -> bool:
+    """源码 py 调试时跳过检查：否则每次启动都连 GitHub，又慢又容易被限流。"""
+    return bool(getattr(sys, "frozen", False))
+
+
+def exe_path() -> str:
+    """当前运行的 exe 真实路径（onedir 里就是 NF Studio.exe）。"""
+    return os.path.abspath(sys.executable)
+
+
+def app_dir() -> str:
+    return os.path.dirname(exe_path())
+
+
+def installer_installed() -> bool:
+    """装过安装版的机器才会在注册表里有条目；便携目录运行则没有。"""
+    if not is_packaged():
+        return False
+    try:
+        import winreg
+        for root in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+            for view in (winreg.KEY_WOW64_64KEY, winreg.KEY_WOW64_32KEY):
+                try:
+                    with winreg.OpenKey(
+                            root, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"
+                            r"\{9E4A72C1-3B58-4D6E-A1F0-NFSTUDIO90001}_is1",
+                            0, winreg.KEY_READ | view) as k:
+                        winreg.QueryValueEx(k, "DisplayVersion")
+                        return True
+                except OSError:
+                    continue
+    except Exception:
+        pass
+    return False
+
+
+# ---------------------------------------------------------------- 网络
+def _http_get(url: str, headers=None, binary=False, timeout=_TIMEOUT):
+    import urllib.request
+    req = urllib.request.Request(url, headers=headers or {})
+    req.add_header("User-Agent", "NFStudio-Updater/%s" % APP_VERSION)
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        data = r.read()
+        return (data if binary else data.decode("utf-8", "replace")), r.geturl()
+
+
+def fetch_latest():
+    """取最新版本信息：API 优先，失败则用 latest/download 的 302 兜底解析版本号。
+
+    返回 dict(version, assets={name: (id, size)}, from_api)。
+    找不到返回 None。
+    """
+    try:
+        txt, _ = _http_get(_LATEST, {"Accept": "application/vnd.github+json"})
+        d = json.loads(txt)
+        ver = str(d.get("tag_name") or "").lstrip("vV")
+        assets = {}
+        for a in d.get("assets") or []:
+            assets[a["name"]] = (a["id"], a.get("size") or 0)
+        if ver:
+            return {"version": ver, "assets": assets, "from_api": True}
+    except Exception as e:
+        log("api check failed: %s" % e)
+
+    # 通道 2：HEAD 固定别名，从 302 的 Location 里抠 /download/v<x.y.z>/
+    try:
+        import urllib.request
+        url = "%s/%s" % (_ALIAS, MANIFEST_ASSET)
+        req = urllib.request.Request(url, method="HEAD")
+        req.add_header("User-Agent", "NFStudio-Updater/%s" % APP_VERSION)
+        with urllib.request.urlopen(req, timeout=_TIMEOUT) as r:
+            final = r.geturl()
+        m = re.search(r"/download/v?([0-9][^/]*)", final)
+        if m:
+            return {"version": m.group(1), "assets": {}, "from_api": False}
+    except Exception as e:
+        log("web alias check failed: %s" % e)
+    return None
+
+
+def fetch_manifest(asset_id=None):
+    """取更新清单。先用 API 资产 id（最可靠），否则走固定别名。"""
+    urls = []
+    if asset_id:
+        urls.append(("%s/releases/assets/%s" % (_API, asset_id),
+                     {"Accept": "application/octet-stream"}))
+    urls.append(("%s/%s" % (_ALIAS, MANIFEST_ASSET), {}))
+    for url, hdr in urls:
+        try:
+            txt, _ = _http_get(url, hdr)
+            d = json.loads(txt)
+            if d.get("version"):
+                return d
+        except Exception as e:
+            log("manifest via %s failed: %s" % (url.rsplit("/", 1)[-1], e))
+    return None
+
+
+def sha256_of(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def dir_fingerprint(root: str) -> str:
+    """目录指纹：只统计 _internal 里「与 exe 版本绑定」的东西会变的可能。
+
+    这里刻意做成「路径 + 大小」的哈希，不读文件内容 —— 1.6GB 每次算全内容
+    要十几秒，而大小变化足以判定依赖是否被替换（换依赖必然大小变）。
+    """
+    h = hashlib.sha256()
+    base = os.path.join(root, "_internal")
+    if not os.path.isdir(base):
+        return ""
+    for dirpath, dirnames, filenames in os.walk(base):
+        dirnames.sort()
+        for name in sorted(filenames):
+            p = os.path.join(dirpath, name)
+            rel = os.path.relpath(p, base).replace("\\", "/")
+            try:
+                sz = os.path.getsize(p)
+            except OSError:
+                continue
+            h.update(("%s:%d\n" % (rel, sz)).encode("utf-8"))
+    return h.hexdigest()
+
+
+# ---------------------------------------------------------------- 下载
+def download(urls, dest: str, size_hint: int = 0, progress=None) -> bool:
+    """多通道流式下载，逐通道最多 2 次，带进度回调。
+
+    progress(done, total)：每收一块回调一次；total 未知时传 0。
+    流式而不是一次性 read()：全量包 700MB+，一次性读进内存会直接吃掉几百 MB。
+    """
+    import urllib.request
+    for tag, url, hdr in urls:
+        for attempt in (1, 2):
+            try:
+                log("download %s#%d -> %s" % (tag, attempt, url.rsplit("/", 1)[-1]))
+                req = urllib.request.Request(url, headers=hdr or {})
+                req.add_header("User-Agent", "NFStudio-Updater/%s" % APP_VERSION)
+                with urllib.request.urlopen(req, timeout=120) as r:
+                    total = size_hint or int(r.headers.get("Content-Length") or 0)
+                    got = 0
+                    t0 = time.time()
+                    last = 0.0
+                    with open(dest, "wb") as fh:
+                        while True:
+                            chunk = r.read(262144)
+                            if not chunk:
+                                break
+                            fh.write(chunk)
+                            got += len(chunk)
+                            now = time.time()
+                            if progress and (now - last > 0.15 or now - t0 < 0.3):
+                                last = now
+                                try:
+                                    progress(got, total)
+                                except Exception:
+                                    pass
+                if size_hint and got < size_hint * 0.95:
+                    log("  size mismatch got=%d expect=%d" % (got, size_hint))
+                    continue
+                log("  done %d bytes in %.1fs" % (got, time.time() - t0))
+                if progress:
+                    try:
+                        progress(got, total)
+                    except Exception:
+                        pass
+                return True
+            except Exception as e:
+                log("  failed: %s" % e)
+                try:
+                    if os.path.exists(dest):
+                        os.remove(dest)
+                except OSError:
+                    pass
+    return False
+
+
+def verify_zip(path: str) -> bool:
+    """校验是合法 zip（防止 API 限流返回 JSON 被当成补丁）。"""
+    try:
+        with zipfile.ZipFile(path) as z:
+            return len(z.namelist()) > 0
+    except Exception:
+        return False
+
+
+def verify_mz(path: str) -> bool:
+    """校验前 2 字节为 MZ：API 限流时返回的 JSON 也是 HTTP 200，不校验就会拿它当安装器跑。"""
+    try:
+        with open(path, "rb") as fh:
+            return fh.read(2) == b"MZ"
+    except Exception:
+        return False
+
+
+# ---------------------------------------------------------------- 应用
+_ROLLOUT = r"""@echo off
+rem NF Graphic 更新落地脚本（程序生成，执行完自删）
+rem 关键：本脚本用 start 独立拉起，不挂在主程序进程树下，
+rem 否则主程序一退，这里的覆盖动作会被连带杀掉（替换脚本未执行的根因）。
+setlocal enabledelayedexpansion
+set SRC=__SRC__
+set DST=__DST__
+set PID=__PID__
+set LOG=__LOG__
+
+echo [%date% %time%] rollout start pid=%PID% >> %LOG%
+
+rem 等旧进程退出：最多 60 秒
+set /a n=0
+:wait
+tasklist /FI "PID eq %PID%" 2>nul | find "%PID%" >nul
+if errorlevel 1 goto copy
+set /a n+=1
+if !n! GEQ 60 goto copy
+ping -n 2 127.0.0.1 >nul
+goto wait
+
+:copy
+echo [%date% %time%] old process gone, copying >> %LOG%
+copy /Y "%SRC%" "%DST%" >> %LOG% 2>&1
+if errorlevel 1 (
+  echo [%date% %time%] copy failed, retry after 2s >> %LOG%
+  ping -n 3 127.0.0.1 >nul
+  copy /Y "%SRC%" "%DST%" >> %LOG% 2>&1
+)
+if errorlevel 1 (
+  echo [%date% %time%] COPY FAILED >> %LOG%
+  goto fail
+)
+echo [%date% %time%] copy ok, starting >> %LOG%
+start "" "%DST%"
+echo [%date% %time%] done >> %LOG%
+goto end
+
+:fail
+echo [%date% %time%] giving up >> %LOG%
+mshta "javascript:alert('NF Graphic 更新失败：无法替换程序文件，请手动重新安装。');close()"
+
+:end
+endlocal
+rem 延迟自删（此时本脚本已被 cmd 读完，可以安全删除）
+(goto) 2>nul & del "%~f0"
+"""
+
+
+def rollout_log_path() -> str:
+    return os.path.join(UPDATE_DIR, "rollout.log")
+
+
+
+def run_detached(args, cwd=None) -> bool:
+    """启动子进程并让它脱离本进程的作业对象。
+
+    文档 16.3 BUG-2 的结论：只要「父进程启动子进程 → 父进程立刻退出」，
+    就必须三条旗标一起加，否则子进程会被连带 TerminateProcess。
+    """
+    DETACHED_PROCESS = 0x00000008
+    CREATE_NEW_PROCESS_GROUP = 0x00000200
+    CREATE_BREAKAWAY_FROM_JOB = 0x01000000
+    flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB
+    kw = dict(close_fds=True, stdin=subprocess.DEVNULL,
+              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=cwd)
+    try:
+        subprocess.Popen(args, creationflags=flags, **kw)
+        return True
+    except OSError:
+        # 当前作业不允许 breakaway：退化为两条旗标（多数环境仍能存活）
+        try:
+            subprocess.Popen(args, creationflags=DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP, **kw)
+            return True
+        except Exception as e:
+            log("detach failed: %s" % e)
+            return False
+
+
+def apply_patch(zip_path: str) -> bool:
+    """解压补丁里的 exe，写 rollout 脚本并脱离启动。返回是否已安排落地。"""
+    try:
+        os.makedirs(UPDATE_DIR, exist_ok=True)
+        stage = os.path.join(UPDATE_DIR, "stage")
+        os.makedirs(stage, exist_ok=True)
+        with zipfile.ZipFile(zip_path) as z:
+            z.extractall(stage)
+        new_exe = os.path.join(stage, os.path.basename(exe_path()))
+        if not os.path.isfile(new_exe):
+            log("patch has no exe")
+            return False
+        bat = os.path.join(UPDATE_DIR, "rollout.bat")
+        body = (_ROLLOUT.replace("__SRC__", new_exe)
+                .replace("__DST__", exe_path())
+                .replace("__PID__", str(os.getpid()))
+                .replace("__LOG__", rollout_log_path()))
+        with open(bat, "w", encoding="mbcs", errors="replace") as fh:
+            fh.write(body)
+        # 两层脱离：start 自己创建新进程并立即返回，cmd 退出不影响它；
+        # run_detached 再给三条旗标，保证脚本能从主程序的作业对象里逃出去。
+        return run_detached(["cmd.exe", "/c", "start", "", "/min", bat])
+    except Exception as e:
+        log("apply patch failed: %s" % e)
+        return False
+
+
+def run_installer(setup_exe: str) -> bool:
+    """全量安装：静默跑 Inno 安装器，并显式指定装回当前所在目录。
+
+    /DIR 是关键：不传的话万一注册表里 AppId 对不上，安装器会落到 DefaultDirName，
+    变成"新版装到新目录、旧目录还在"，用户就得维护两份。
+    显式传当前 exe 所在目录，保证永远是就地覆盖。
+    """
+    args = [setup_exe, "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART"]
+    here = app_dir()
+    if here and os.path.isdir(here):
+        args.append('/DIR="%s"' % here)
+    log("run installer -> %s" % " ".join(args))
+    return run_detached(args)
+
+
+# ---------------------------------------------------------------- 对外主流程
+def check(current: str = None):
+    """检查更新。返回 dict 或 None。
+
+    dict(
+      kind    : "patch" | "full" | "current" | "error"
+      version : 目标版本
+      reason  : 说明（给界面显示）
+      url/urls: 下载通道
+      size    : 预计字节数
+      sha256  : 期望哈希
+      asset   : 补丁文件名（用于提示）
+    )
+    """
+    cur = current or APP_VERSION
+    log("check start current=%s packaged=%s" % (cur, is_packaged()))
+    if not is_packaged():
+        # 源码运行（python main.py）：不连 GitHub。开发时反复启动会打满匿名限额，
+        # 而且源码状态的版本号不代表用户装的版本，查了也没有意义。
+        return {"kind": "current", "version": cur, "reason": "源码运行，跳过更新检查"}
+    try:
+        latest = fetch_latest()
+    except Exception as e:
+        log("fetch latest error: %s" % e)
+        latest = None
+    if not latest:
+        return {"kind": "error", "version": "", "reason": "无法连接 GitHub，请检查网络"}
+
+    far = latest["version"]
+    if ver_key(far) <= ver_key(cur):
+        log("already latest %s" % far)
+        return {"kind": "current", "version": far, "reason": "已是最新版本 v%s" % cur}
+
+    log("update available %s" % far)
+    man = fetch_manifest((latest.get("assets") or {}).get(MANIFEST_ASSET, (None, 0))[0])
+    if not man:
+        return {"kind": "error", "version": far, "reason": "取不到更新清单，请稍后重试"}
+
+    # 安装版才有资格静默装；便携目录只能换 exe
+    installed = installer_installed()
+    base = str(man.get("base_version") or "")
+    pat = man.get("patch") or {}
+    ins = man.get("installer") or {}
+
+    # 能走增量的三个条件：清单给了补丁 / base 精确等于当前版本 / 当前是安装版
+    can_patch = bool(pat) and base and ver_key(base) == ver_key(cur) and installed
+    if can_patch:
+        name = pat.get("name") or ""
+        aid = (latest.get("assets") or {}).get(name, (None, 0))[0]
+        urls = []
+        if aid:
+            urls.append(("api-asset", "%s/releases/assets/%s" % (_API, aid),
+                         {"Accept": "application/octet-stream"}))
+        urls.append(("web-alias", "%s/%s" % (_ALIAS, name), {}))
+        return {"kind": "patch", "version": far, "urls": urls,
+                "size": int(pat.get("size") or 0), "sha256": pat.get("sha256") or "",
+                "asset": name,
+                "reason": "增量更新 %d MB" % max(1, int(pat.get("size") or 0) // 1048576)}
+
+    # 其余情况一律全量（跨版本 / 上次是依赖级更新 / 便携运行）
+    name = ins.get("name") or INSTALLER_ASSET
+    aid = (latest.get("assets") or {}).get(name, (None, 0))[0]
+    urls = []
+    if aid:
+        urls.append(("api-asset", "%s/releases/assets/%s" % (_API, aid),
+                     {"Accept": "application/octet-stream"}))
+    urls.append(("web-alias", "%s/%s" % (_ALIAS, name), {}))
+    why = "跨版本，需完整更新" if base and ver_key(base) != ver_key(cur) else "完整更新"
+    return {"kind": "full", "version": far, "urls": urls,
+            "size": int(ins.get("size") or 0), "sha256": ins.get("sha256") or "",
+            "asset": name,
+            "reason": "%s %d MB" % (why, max(1, int(ins.get("size") or 0) // 1048576))}
+
+
+def fetch_and_apply(info, on_progress=None):
+    """下载 → 校验 → 落地。返回 (ok, 消息)。on_progress(done, total) 用于显示进度。"""
+    if not info or info.get("kind") in ("current", "error"):
+        return False, (info or {}).get("reason", "无需更新")
+    os.makedirs(UPDATE_DIR, exist_ok=True)
+    name = info.get("asset") or "update.bin"
+    dest = os.path.join(UPDATE_DIR, name)
+    ok = download(info["urls"], dest, info.get("size") or 0, progress=on_progress)
+    if not ok:
+        return False, "下载失败，请检查网络后重试"
+
+    want = info.get("sha256") or ""
+    if want and sha256_of(dest).lower() != want.lower():
+        try:
+            os.remove(dest)
+        except OSError:
+            pass
+        return False, "文件校验失败（SHA256 不匹配），已丢弃"
+
+    if info["kind"] == "patch":
+        if not verify_zip(dest):
+            return False, "补丁包损坏，已丢弃"
+        if not apply_patch(dest):
+            return False, "准备更新失败，请手动重启后再试"
+        return True, "补丁已就绪，正在重启完成更新"
+
+    if not verify_mz(dest):
+        return False, "安装包无效，已丢弃"
+    if not run_installer(dest):
+        return False, "无法启动安装程序"
+    return True, "安装程序已启动，请稍候"
