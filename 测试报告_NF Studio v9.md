@@ -1,16 +1,28 @@
 # NF Studio v9 · 验收测试报告
 
-- 当前版本：**v9.1.39**
-- 交付物：`E:\NF Graphic\preview_9.1.39\NF Graphic.exe`（one-folder 打包）
+- 当前版本：**v9.1.40**
+- 交付物：`E:\NF Graphic\preview_9.1.40\NF Graphic.exe`（one-folder 打包）
 - 引擎：`v9\nf_engine.py`（PySide6 外壳 + 原引擎，业务算法持续演进）
 - 最近测试日期：**2026-12-09**
 - 测试方式：真实资料驱动**真实 UI 路径**（脚本化注入，仅拦截模态框，不改业务分支）
 
 ---
 
+## 〇、v9.1.40 修复：自动更新反复弹出 CMD 黑窗口
+
+| 项 | 内容 |
+|---|---|
+| 现象 | 9.1.2 自动升级到 9.1.3 过程中，反复弹出标题为 `find *24612*` 的 CMD 黑窗口 |
+| 根因 | `updater.run_detached` 用 `DETACHED_PROCESS` 启动 `cmd /c rollout.bat`。该标志只让 cmd 自身无控制台，但 rollout 脚本内 `tasklist \| find` 管道会让系统为 `find.exe` / `tasklist.exe` **新建可见控制台窗口**；`:wait` 循环最多 30 轮，每轮弹一次 |
+| 修复 | 将 `DETACHED_PROCESS`（0x8）改为 `CREATE_NO_WINDOW`（0x08000000）——进程拥有控制台但窗口不可见，管道子进程继承隐藏控制台，全程不弹窗。两者互斥，退化路径同步替换；保留 `CREATE_BREAKAWAY_FROM_JOB` 和 `CREATE_NEW_PROCESS_GROUP`，不影响脱离主程序进程树 |
+| 影响范围 | 仅补丁更新落地路径 `apply_patch → run_detached`；全量安装走 `ShellExecuteW`（UAC 界面属正常，未改） |
+| 验证 | 动态测试：启动含 `tasklist \| find` 管道的 bat，用 Windows API 枚举可见控制台窗口 → 新增数 **0**（PASS）；`pyflakes` 无告警；打包后 `--selftest` 退出码 0，模型全识别 |
+
+---
+
 ## 一、总览
 
-### 1.1 最新回归（v9.1.39）
+### 1.1 最新回归（v9.1.40，含 9.1.39 的 50 项基线）
 
 | 项 | 结果 |
 |---|---|

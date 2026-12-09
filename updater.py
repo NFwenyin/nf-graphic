@@ -19,7 +19,7 @@ import tempfile
 import time
 import zipfile
 
-APP_VERSION = "9.1.39"
+APP_VERSION = "9.1.40"
 
 GITHUB_OWNER = "NFwenyin"
 GITHUB_REPO = "nf-graphic"
@@ -333,15 +333,22 @@ def rollout_log_path() -> str:
 
 
 def run_detached(args, cwd=None) -> bool:
-    """启动子进程并让它脱离本进程的作业对象。
+    """启动子进程并让它脱离本进程的作业对象，且全程不弹控制台窗口。
 
     文档 16.3 BUG-2 的结论：只要「父进程启动子进程 → 父进程立刻退出」，
     就必须三条旗标一起加，否则子进程会被连带 TerminateProcess。
+    窗口隐藏必须用 CREATE_NO_WINDOW（不是 DETACHED_PROCESS），否则 bat 里的
+    tasklist | find 管道会为 find/tasklist 新建可见控制台窗口，反复闪现。
     """
-    DETACHED_PROCESS = 0x00000008
+    # 【BUG 修复】DETACHED_PROCESS 只让 cmd 自身无控制台，但 bat 里的管道命令
+    # (tasklist | find) 会让系统为 find/tasklist 新建控制台窗口 —— 用户看到的
+    # 「find *24612*」黑窗口就是它，:wait 每轮都弹一次。改用 CREATE_NO_WINDOW：
+    # 进程拥有控制台但窗口不可见，管道子进程继承这个隐藏控制台，全程不弹窗。
+    # 注意：CREATE_NO_WINDOW 与 DETACHED_PROCESS 互斥，不可同时传。
+    CREATE_NO_WINDOW = 0x08000000
     CREATE_NEW_PROCESS_GROUP = 0x00000200
     CREATE_BREAKAWAY_FROM_JOB = 0x01000000
-    flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB
+    flags = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB
     kw = dict(close_fds=True, stdin=subprocess.DEVNULL,
               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=cwd)
     try:
@@ -350,7 +357,7 @@ def run_detached(args, cwd=None) -> bool:
     except OSError:
         # 当前作业不允许 breakaway：退化为两条旗标（多数环境仍能存活）
         try:
-            subprocess.Popen(args, creationflags=DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP, **kw)
+            subprocess.Popen(args, creationflags=CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP, **kw)
             return True
         except Exception as e:
             log("detach failed: %s" % e)
@@ -446,9 +453,10 @@ def apply_patch(zip_path: str) -> bool:
         with open(bat, "w", encoding="mbcs", errors="replace") as fh:
             fh.write(body)
         # 直接用 cmd /c 执行 bat，不再套 start：
-        #   · start 会新建一个控制台窗口，用户能看到黑窗口（甚至里面的报错）；
-        #   · run_detached 已带 DETACHED_PROCESS，cmd 本身就无窗口、且不挂在
-        #     主程序进程树下，主程序退出不会连带杀掉它，start 已无必要。
+        #   · start 会新建可见控制台窗口，用户能看到黑窗口（甚至里面的报错）；
+        #   · run_detached 用 CREATE_NO_WINDOW + CREATE_BREAKAWAY_FROM_JOB：
+        #     cmd 及其管道子进程（find/tasklist）窗口全部隐藏，且脱离主程序
+        #     作业对象，主程序退出不会连带杀掉它，start 已无必要。
         return run_detached(["cmd.exe", "/c", bat])
     except Exception as e:
         log("apply patch failed: %s" % e)
