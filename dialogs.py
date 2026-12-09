@@ -49,6 +49,29 @@ class GuideDialog(QDialog):
         v.addWidget(head)
         v.addWidget(_hline(T.BORDER))
 
+        # 大标题下的置顶说明：启动采用懒加载，先出界面再按需加载引擎与模型
+        banner = QWidget()
+        style_box(banner, "background:%s;border-bottom:1px solid %s;"
+                          % (T.SURFACE_2, T.BORDER))
+        bh = QHBoxLayout(banner)
+        bh.setContentsMargins(22, 11, 22, 11)
+        bh.setSpacing(10)
+        dot = QFrame()
+        dot.setFixedSize(3, 30)
+        dot.setStyleSheet("background:%s;border-radius:1px;" % T.INK)
+        bh.addWidget(dot)
+        bt = QLabel(
+            "<b>启动即用</b>：双击后先出界面，引擎与模型不在启动阶段加载。"
+            "只有真正导入 PDF 或点「开始处理」时才按需静默加载，"
+            "不弹窗、不打断操作；同一页面二次进入直接复用。")
+        bt.setFont(f(11))
+        bt.setWordWrap(True)
+        bt.setTextFormat(Qt.TextFormat.RichText)
+        bt.setStyleSheet("color:%s;background:transparent;" % T.TEXT_SUB)
+        bt.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        bh.addWidget(bt, 1)
+        v.addWidget(banner)
+
         # 可滚动内容
         sc = QScrollArea()
         sc.setWidgetResizable(True)

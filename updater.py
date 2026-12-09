@@ -19,7 +19,7 @@ import tempfile
 import time
 import zipfile
 
-APP_VERSION = "9.0.4"
+APP_VERSION = "9.1.39"
 
 GITHUB_OWNER = "NFwenyin"
 GITHUB_REPO = "nf-graphic"
@@ -273,16 +273,33 @@ set LOG=__LOG__
 echo [%date% %time%] rollout start pid=%PID% >> %LOG%
 
 rem 等旧进程退出：最多 60 秒
+rem 注意：只等 PID 不够——用户可能重新打开了程序，或 PyInstaller 子进程还活着，
+rem 这时 exe 仍被锁定，copy 会报「另一个程序正在使用此文件」。
+rem 所以要再等「同名进程全部消失」，才能确保 exe 句柄真的释放。
+rem 总等待上限 30 轮 × 2 秒 = 60 秒（两个阶段共用同一个计数器，不会叠加成 120 秒）
 set /a n=0
 :wait
+if !n! GEQ 30 goto copy
 tasklist /FI "PID eq %PID%" 2>nul | find "%PID%" >nul
-if errorlevel 1 goto copy
+if errorlevel 1 goto waitname
 set /a n+=1
-if !n! GEQ 60 goto copy
 ping -n 2 127.0.0.1 >nul
 goto wait
 
+:waitname
+rem 同名进程（用户又开了一个）也要等它退出
+if !n! GEQ 30 goto copy
+tasklist /FI "IMAGENAME eq __EXENAME__" 2>nul | find /I "__EXENAME__" >nul
+if errorlevel 1 goto copy
+set /a n+=1
+ping -n 2 127.0.0.1 >nul
+goto waitname
+
 :copy
+rem 走到这里说明进程已退或已超时。如果用户中途又打开了程序，exe 仍被锁定，
+rem 直接强制结束同名实例（用户已点了更新，这比让更新失败更合理）。
+taskkill /F /IM "__EXENAME__" >nul 2>&1
+ping -n 2 127.0.0.1 >nul
 echo [%date% %time%] old process gone, copying >> %LOG%
 copy /Y "%SRC%" "%DST%" >> %LOG% 2>&1
 if errorlevel 1 (
@@ -340,9 +357,77 @@ def run_detached(args, cwd=None) -> bool:
             return False
 
 
+def cleanup_downloads(exclude: str = "", keep_setup: bool = False) -> int:
+    """清掉更新目录里的下载残留，返回释放的字节数。
+
+    历史遗留问题：每更新一次就在 LOCALAPPDATA\\NFStudioUpdater 留下一个
+    补丁 zip（7MB）或全量安装包（565MB），从不清理。用户实测累积到 609MB。
+
+    保留规则：
+      · rollout.log        永远保留（排查用，几 KB）
+      · exclude            正在使用的那一个文件（例如刚下载、马上要解压的补丁）
+      · keep_setup=True    保留全量安装包（补丁更新时不清，万一还要全量兜底）
+    """
+    freed = 0
+    try:
+        if not os.path.isdir(UPDATE_DIR):
+            return 0
+    except Exception:
+        return 0
+
+    excl = os.path.normcase(os.path.abspath(exclude)) if exclude else ""
+
+    def _rm(path):
+        nonlocal freed
+        ap = os.path.normcase(os.path.abspath(path))
+        if excl and ap == excl:
+            return
+        try:
+            if os.path.isdir(path):
+                import shutil as _sh
+                for r, _d, fs in os.walk(path):
+                    for f in fs:
+                        fp = os.path.join(r, f)
+                        try:
+                            if os.path.exists(fp):
+                                freed += os.path.getsize(fp)
+                        except OSError:
+                            pass
+                _sh.rmtree(path, ignore_errors=True)
+            elif os.path.isfile(path):
+                sz = os.path.getsize(path)
+                os.remove(path)
+                freed += sz
+        except Exception as e:
+            log("cleanup skip %s: %s" % (path, e))
+
+    try:
+        for name in os.listdir(UPDATE_DIR):
+            low = name.lower()
+            full = os.path.join(UPDATE_DIR, name)
+            if low == "rollout.log":
+                continue
+            if low.startswith(PATCH_PREFIX.lower()) and low.endswith(".zip"):
+                _rm(full)
+            elif low == INSTALLER_ASSET.lower():
+                if not keep_setup:
+                    _rm(full)
+            elif low in ("stage", "rollout.bat", "rollout.vbs"):
+                _rm(full)
+    except Exception as e:
+        log("cleanup list failed: %s" % e)
+
+    if freed:
+        log("cleanup freed %.1f MB" % (freed / 1024.0 / 1024.0))
+    return freed
+
+
 def apply_patch(zip_path: str) -> bool:
     """解压补丁里的 exe，写 rollout 脚本并脱离启动。返回是否已安排落地。"""
     try:
+        # 先清掉上一次留下的补丁 zip / 旧 stage，避免越积越多；
+        # 排除当前这个 zip（正要用它解压），并保留安装包以备全量兜底。
+        cleanup_downloads(exclude=zip_path, keep_setup=True)
         os.makedirs(UPDATE_DIR, exist_ok=True)
         stage = os.path.join(UPDATE_DIR, "stage")
         os.makedirs(stage, exist_ok=True)
@@ -356,23 +441,36 @@ def apply_patch(zip_path: str) -> bool:
         body = (_ROLLOUT.replace("__SRC__", new_exe)
                 .replace("__DST__", exe_path())
                 .replace("__PID__", str(os.getpid()))
+                .replace("__EXENAME__", os.path.basename(exe_path()))
                 .replace("__LOG__", rollout_log_path()))
         with open(bat, "w", encoding="mbcs", errors="replace") as fh:
             fh.write(body)
-        # 两层脱离：start 自己创建新进程并立即返回，cmd 退出不影响它；
-        # run_detached 再给三条旗标，保证脚本能从主程序的作业对象里逃出去。
-        return run_detached(["cmd.exe", "/c", "start", "", "/min", bat])
+        # 直接用 cmd /c 执行 bat，不再套 start：
+        #   · start 会新建一个控制台窗口，用户能看到黑窗口（甚至里面的报错）；
+        #   · run_detached 已带 DETACHED_PROCESS，cmd 本身就无窗口、且不挂在
+        #     主程序进程树下，主程序退出不会连带杀掉它，start 已无必要。
+        return run_detached(["cmd.exe", "/c", bat])
     except Exception as e:
         log("apply patch failed: %s" % e)
         return False
 
 
 def run_installer(setup_exe: str) -> bool:
-    """全量安装：静默跑 Inno 安装器，并显式指定装回当前所在目录。
+    """全量安装：静默（无界面）跑 Inno 安装器，并显式指定装回当前所在目录。
 
     /DIR 是关键：不传的话万一注册表里 AppId 对不上，安装器会落到 DefaultDirName，
-    变成"新版装到新目录、旧目录还在"，用户就得维护两份。
+    变成「新版装到新目录、旧目录还在」，用户就得维护两份。
     显式传当前 exe 所在目录，保证永远是就地覆盖。
+
+    为什么用 ShellExecuteW 而不是 subprocess.Popen：
+      1) Inno 安装器要管理员权限。Popen + DETACHED_PROCESS 起进程时，
+         未提权的父进程这条链路上弹不出 UAC，安装器会静默失败退出
+         （实测：全量包下完了、用户点了「是」，结果什么都没发生，
+         安装目录版本号仍停在旧版，rollout.log 也没有新记录）。
+         ShellExecuteW 走 Shell 提权通道，能正常弹 UAC。
+      2) Popen 列表传参时，'/DIR="C:\\a b"' 的引号会被当成值的一部分，
+         Inno 收到带引号的路径，目录判断失败。
+         ShellExecuteW 的 lpParameters 是整条命令行，按 Windows 规则正确解析引号。
     """
     if not setup_exe or not os.path.isfile(setup_exe):
         log("installer missing: %r" % (setup_exe,))
@@ -381,12 +479,55 @@ def run_installer(setup_exe: str) -> bool:
         # 下到的是 zip 之类的包：不能当安装器跑（v9 暂未实现 zip 全量覆盖）
         log("installer is not an exe: %s" % setup_exe)
         return False
-    args = [setup_exe, "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART"]
+
+    # 不再用 /SILENT：静默模式下用户看不到任何进度，UAC 一被拒绝就
+    # 表现为「点了是，什么都没发生」。改为显示 Inno 的进度界面，
+    # 让用户能确认安装真的在跑；/SUPPRESSMSGBOXES 保留，避免多余弹窗。
+    params = "/SUPPRESSMSGBOXES /NORESTART"
     here = app_dir()
     if here and os.path.isdir(here):
-        args.append('/DIR="%s"' % here)
-    log("run installer -> %s" % " ".join(args))
-    return run_detached(args)
+        params += ' /DIR="%s"' % here
+    log("run installer -> %s %s" % (setup_exe, params))
+
+    import ctypes
+    # ShellExecuteW 返回值：> 32 成功；5 = 拒绝访问（UAC 被拒或策略禁止）
+    SE_ERR_ACCESSDENIED = 5
+    SW_SHOWNORMAL = 1
+
+    r = ctypes.windll.shell32.ShellExecuteW(
+        None, "runas", setup_exe, params, here or None, SW_SHOWNORMAL)
+    r = int(r or 0)
+    log("ShellExecute runas -> %s" % r)
+    if r > 32:
+        log("installer launched (visible, runas)")
+        return True
+
+    if r == SE_ERR_ACCESSDENIED or r <= 5:
+        # 提权被拒：绝大多数是用户在 UAC 上点了「否」，或安全策略禁了提权。
+        # 这条路径必须让用户明确知道原因，而不是静默什么都不做。
+        log("runas denied (code=%s), user may have rejected UAC" % r)
+        return False
+
+    # 其他错误：退回 ShellExecute 的 open 动词（不需要提权，
+    # 由安装器自己的 manifest 去申请 UAC）
+    try:
+        r2 = int(ctypes.windll.shell32.ShellExecuteW(
+            None, "open", setup_exe, params, here or None, SW_SHOWNORMAL) or 0)
+        log("ShellExecute open -> %s" % r2)
+        if r2 > 32:
+            return True
+    except Exception as e:
+        log("open failed: %s" % e)
+
+    # 最后兜底：普通启动
+    try:
+        argv = [setup_exe, "/SUPPRESSMSGBOXES", "/NORESTART"]
+        if here and os.path.isdir(here):
+            argv.append("/DIR=" + here)
+        return run_detached(argv, cwd=here)
+    except Exception as e2:
+        log("fallback failed: %s" % e2)
+        return False
 
 
 # ---------------------------------------------------------------- 对外主流程
@@ -405,6 +546,13 @@ def check(current: str = None):
     """
     cur = current or APP_VERSION
     log("check start current=%s packaged=%s" % (cur, is_packaged()))
+    # 启动即清理上一次更新留下的下载残留（补丁 zip / stage / 全量安装包）。
+    # 此刻新版本已经在跑，旧文件肯定用不到了；不清理的话每次更新都会
+    # 在 LOCALAPPDATA\NFStudioUpdater 累积（用户实测累积到 609MB）。
+    try:
+        cleanup_downloads()
+    except Exception as e:
+        log("startup cleanup failed: %s" % e)
     if not is_packaged():
         # 源码运行（python main.py）：不连 GitHub。开发时反复启动会打满匿名限额，
         # 而且源码状态的版本号不代表用户装的版本，查了也没有意义。
@@ -454,7 +602,17 @@ def check(current: str = None):
     # 那条路需要额外的解压覆盖逻辑，目前没实现，不要拿它当安装器跑。
     ins = man.get("setup") or ins
     name = ins.get("name") or INSTALLER_ASSET
-    aid = (latest.get("assets") or {}).get(name, (None, 0))[0]
+    assets = latest.get("assets") or {}
+    if name not in assets and INSTALLER_ASSET in assets:
+        # manifest 里写的名字和线上资产对不上时，回退到固定别名
+        log("setup %r not in assets, fallback to %s" % (name, INSTALLER_ASSET))
+        name = INSTALLER_ASSET
+        ins = dict(ins, name=name, size=assets[name][1] if assets[name][1] else ins.get("size"))
+    if name not in assets:
+        log("no installer asset for %s (assets=%s)" % (far, list(assets)))
+        return {"kind": "error", "version": far,
+                "reason": "新版本没有完整安装包，请联系作者重新发布"}
+    aid = assets.get(name, (None, 0))[0]
     urls = []
     if aid:
         urls.append(("api-asset", "%s/releases/assets/%s" % (_API, aid),
@@ -496,5 +654,10 @@ def fetch_and_apply(info, on_progress=None):
     if not verify_mz(dest):
         return False, "安装包无效，已丢弃"
     if not run_installer(dest):
-        return False, "无法启动安装程序"
+        return False, ("无法启动安装程序。\n\n"
+                       "常见原因：\n"
+                       "1) 系统弹出的「用户账户控制(UAC)」窗口被点了「否」；\n"
+                       "2) 安全软件拦截了安装程序。\n\n"
+                       "可手动完成升级：安装包已下载到\n%s\n"
+                       "双击它并选择「是」即可。" % dest)
     return True, "安装程序已启动，请稍候"

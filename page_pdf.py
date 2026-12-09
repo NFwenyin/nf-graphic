@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
 
 from nfcore import (
     T, CanvasView, Section as Card, FlatButton, Hint, IconButton, NavStrip, NumField, Row,
-    Segment, StatusHint, TextField, btn_row, c, draw_icon, engine, f, pil_to_pix, style_box,
+    Segment, StatusHint, TextField, btn_row_full, c, draw_icon, engine, f, pil_to_pix, style_box,
 )
 
 A4W, A4H = 595.276, 841.89
@@ -60,6 +60,10 @@ class DocToolPage(QWidget):
         sc.setWidgetResizable(True)
         sc.setFrameShape(QFrame.Shape.NoFrame)
         sc.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        # 禁止水平滚动：检查器宽度是固定的（T.INSPECT_W），内容一律按宽度自适应。
+        # 之前 inner 因某张卡的 minimumSizeHint 被撑到 402 > 视口 384，
+        # 底部就会多出一条横向滚动条。
+        sc.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         sc.setStyleSheet(
             "QScrollArea{background:#F2F5F8;border:none;}"
             "QScrollBar:vertical{background:#EEF1F5;width:10px;margin:0;border-radius:5px;}"
@@ -70,17 +74,146 @@ class DocToolPage(QWidget):
         self.inner = QWidget()
         style_box(self.inner, "background:#F2F5F8;")
         self.iv = QVBoxLayout(self.inner)
-        self.iv.setContentsMargins(12, 12, 12, 20)
-        self.iv.setSpacing(9)
+        # 证件照页卡片多（4 张 + 底部操作条），间距压到 5、底部留 8：
+        # 卡片内部行距提到 8 之后总高变长，这里收紧卡片间空隙补回来，
+        # 避免竖条冒出来（用户明确要求不要滚动条）。
+        self.iv.setContentsMargins(12, 6, 12, 6)
+        self.iv.setSpacing(6)
         self.iv.addStretch(1)
         sc.setWidget(self.inner)
         v.addWidget(sc, 1)
+        # 底部条钉在检查器最下方（不随参数卡片滚动）：
+        #   删除选中 → 清除全部 →（有翻页的页再加）上一页 / 下一页
+        # 默认隐藏，由各页按需 opt-in。
+        self._nav_bar_host = v
+        self.nav_bar = self._make_nav_bar()
+        self.nav_bar.setVisible(False)
+        v.addWidget(self.nav_bar)
         root.addWidget(wrap)
         self._scroll = sc
+
+    def show_nav_bar(self, with_paging: bool = False):
+        """打开底部操作条。
+
+        with_paging=True 时同时显示上一页 / 下一页（骑马钉、PDF 拆分）；
+        否则只有「删除选中」「清除全部」（红章 / 蓝章 / 二维码抠图）。
+        """
+        if getattr(self, "nav_bar", None) is None:
+            return
+        self.nav_bar.setVisible(True)
+        if getattr(self, "nav_page_box", None) is not None:
+            self.nav_page_box.setVisible(bool(with_paging))
 
     def add_card(self, card):
         self.iv.insertWidget(self.iv.count() - 1, card)
         return card
+
+    # ---- 翻页条（骑马钉 / PDF 拆分共用）
+    def _make_nav_bar(self):
+        """检查器最底部的操作条：删除选中 / 清除全部 / 上一页 / 下一页。
+
+        每行铺满整行宽度；翻页放最底下，鼠标好点。
+        """
+        box = QWidget()
+        style_box(box, "background:%s;border-top:1px solid %s;"
+                       % (T.SURFACE, T.BORDER))
+        v = QVBoxLayout(box)
+        v.setContentsMargins(12, 11, 22, 11)
+        v.setSpacing(8)
+        # ① 删除选中
+        # 不配图标：FlatButton 的图标永远画在文字左侧，chevron 带方向性，
+        # 会出现「删除选中左边多个 >」「两个翻页箭头一左一右」的错乱。
+        self.nav_del_btn = FlatButton("删除选中", primary=True, height=34)
+        self.nav_del_btn.clicked.connect(self.nav_remove_selected)
+        v.addWidget(btn_row_full(self.nav_del_btn))
+        # ② 清除全部
+        self.nav_clear_btn = FlatButton("清除全部", primary=True, height=34)
+        self.nav_clear_btn.clicked.connect(self.clear)
+        v.addWidget(btn_row_full(self.nav_clear_btn))
+        # ③ 翻页（有翻页需求的页才显示）—— 必须走 btn_row_full，
+        # 直接 addWidget(b, 1) 的话 FlatButton 的 minimumWidth(58) 会把它卡住，
+        # 两个按钮只占中间一小段，看起来「没均分满行」。
+        b_prev = FlatButton("上一页", primary=True, height=34)
+        b_prev.clicked.connect(lambda: self._nav_step(-1))
+        b_next = FlatButton("下一页", primary=True, height=34)
+        b_next.clicked.connect(lambda: self._nav_step(1))
+        self.nav_page_box = btn_row_full(b_prev, b_next)
+        self.nav_page_box.setVisible(False)
+        v.addWidget(self.nav_page_box)
+        self.nav_card_prev = b_prev
+        self.nav_card_next = b_next
+        self.nav_bar = box
+        return box
+
+    def nav_remove_selected(self):
+        """删除列表中当前选中的那一项。子类可覆盖。"""
+        items = getattr(self, "items", None) or []
+        if not items:
+            QMessageBox.information(self, "提示", "还没有导入文件。")
+            return
+        cur = getattr(self, "sel", -1)
+        if not (0 <= cur < len(items)):
+            QMessageBox.information(self, "提示", "请先在列表里选中一项。")
+            return
+        it = items[cur]
+        # 骑马钉的 booklet 对象要先关掉，否则文件句柄不释放
+        if it.get("booklet") is not None:
+            try:
+                it["booklet"].close()
+            except Exception:
+                pass
+        del items[cur]
+        if getattr(self, "idx", 0) >= len(items):
+            self.idx = max(0, len(items) - 1)
+        self.sel = min(cur, len(items) - 1) if items else -1
+        self._refresh_list() if hasattr(self, "_refresh_list") else None
+        if items:
+            self._select(self.sel, True)
+        else:
+            self.clear()
+        self._sync_nav_buttons()
+
+    def _nav_step(self, delta: int):
+        """翻当前文件的页面（上一面 / 下一面），按顺序逐面翻，不按组跳。
+
+        注意：这里翻的是 self.idx（当前 PDF 内的页序号），不是 self.sel
+        （列表里选中的是哪个文件）—— 选文件请在左侧列表点。
+        """
+        if not (getattr(self, "items", None) or []):
+            return
+        self._goto(delta)          # 骑马钉：_goto(±1) 逐面翻
+        self._sync_nav_buttons()
+
+    def _sync_nav_buttons(self):
+        """到第一面 / 最后一面时把对应按钮置灰，避免点了没反应。"""
+        can_prev, can_next = self._nav_page_bounds()
+        for b, enabled in ((getattr(self, "nav_card_prev", None), can_prev),
+                           (getattr(self, "nav_card_next", None), can_next)):
+            if b is not None:
+                try:
+                    b.set_enabled(bool(enabled))
+                except Exception:
+                    pass
+
+    def _nav_page_bounds(self):
+        """子类返回 (能否上一面, 能否下一面)。默认按文件数兜底。"""
+        items = getattr(self, "items", None) or []
+        n = len(items)
+        cur = getattr(self, "sel", -1)
+        return (n > 0 and cur > 0), (n > 0 and cur < n - 1)
+
+    def _sync_nav_buttons_legacy(self):
+        """（保留旧实现备查，当前不再调用。）"""
+        items = getattr(self, "items", None) or []
+        n = len(items)
+        cur = getattr(self, "sel", -1)
+        for b, enabled in ((getattr(self, "nav_card_prev", None), n > 0 and cur > 0),
+                           (getattr(self, "nav_card_next", None), n > 0 and cur < n - 1)):
+            if b is not None:
+                try:
+                    b.set_enabled(bool(enabled))
+                except Exception:
+                    pass
 
     def _sync_card_stretch(self, card, has_items: bool):
         """有文件 -> 指定卡片伸展、列表吃满；没文件 -> 收缩、控件靠上。
@@ -337,28 +470,27 @@ class SaddlePage(DocToolPage):
         src.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
         self._card_source_widget = src
         self.add_card(self._card_setup())
-        # 页脚按钮只管「当前列表里选中的那一个文件」；
-        # 批量导出走右上角全局「导出文件」，由它调 export()。
-        self.add_footer("请先导入要拼版的 PDF", "导出选中文件", self.export_selected,
-                        inline=True)
+        # 底部「导出选中文件」已移除：导出统一走顶栏全局「导出文件」。
+        # 翻页条由基类钉在检查器底部，这里打开它。
+        self.show_nav_bar(with_paging=True)
 
     def _card_source(self) -> Card:
-        card = Card("源文件")
+        card = Card("源文件", show_head=False)
         self.path_field = TextField("尚未选择 A4 PDF", align="left")
         self.path_field.setReadOnly(True)
         self.path_field.setToolTip("点「导入（可多选）」可一次选多个 PDF；每个文件各自独立排版")
         card.add(Row("A4 PDF", self.path_field))
-        b = FlatButton("导入（可多选）", icon="plus")
+        b = FlatButton("导入（可多选）", icon="plus", primary=True)
         b.clicked.connect(self.pick)
-        b2 = FlatButton("清除")
-        b2.clicked.connect(self.clear)
-        card.add(btn_row(b, b2))
+        # 导入 + 清除 并排，一起铺满整行
+        self._btn_clear = FlatButton("清除")
+        self._btn_clear.clicked.connect(self.clear)
+        card.add(btn_row_full(b, self._btn_clear))
 
         self.files_list = QListWidget()
-        # 列表缩短（原来 150 起、吃满剩余高度，把「翻页方式」和页脚按钮顶到很下面）。
-        # 现在固定一个较矮的高度，让翻页方式卡与页脚按钮整体上移。
-        self.files_list.setMinimumHeight(120)
-        self.files_list.setMaximumHeight(210)
+        # 固定高度（用户要求加长一倍）：原来 180，条目一多就得滚；
+        # 保持固定值，避免导入前后卡片高度反复变化。
+        self.files_list.setFixedHeight(360)
         self.files_list.setSizePolicy(QSizePolicy.Policy.Expanding,
                                       QSizePolicy.Policy.Fixed)
         self.files_list.setFont(f(11))
@@ -382,7 +514,7 @@ class SaddlePage(DocToolPage):
         return card
 
     def _card_setup(self) -> Card:
-        card = Card("翻页方式")
+        card = Card("翻页方式", show_head=False)
         self.seg = Segment(["长边翻页", "短边翻页"], 0, height=T.CTRL_H)
         self.seg.changed.connect(self._on_flip)
         card.add(Row("方式", self.seg))
@@ -503,6 +635,7 @@ class SaddlePage(DocToolPage):
             self.files_list.blockSignals(False)
         if not same or force_render:
             self._render()
+        self._sync_nav_buttons()
 
     def _on_pick_row(self, row: int):
         if row >= 0:
@@ -636,6 +769,14 @@ class SaddlePage(DocToolPage):
             return
         self._goto(-1 if zone < 0 else 1)
 
+    def _nav_page_bounds(self):
+        """骑马钉：能不能翻到上一面 / 下一面（按当前文件的页数）。"""
+        bk = self._booklet()
+        if bk is None:
+            return False, False
+        n = bk.page_count
+        return self.idx > 0, self.idx < n - 1
+
     def _goto(self, d):
         bk = self._booklet()
         if bk is None:
@@ -726,7 +867,7 @@ class SplitDiagram(QWidget):
     """拆分预览：双页对照。
 
     左右只显示「当前这一组」的首尾两页（默认第 1 页 / 本组最后一页），
-    点左半边翻上一组、点右半边翻下一组，不再把所有页平铺出来。
+    点左半边翻到前两页、点右半边翻到后两页。
     """
 
     # 空态单击 → 请求批量导入 PDF
@@ -778,13 +919,16 @@ class SplitDiagram(QWidget):
         return i // self.per
 
     def _pair(self):
-        """返回 (左页号, 右页号)。右页 = 本组最后一页；单页组时右页为 None。"""
+        """返回 (左页号, 右页号) —— 固定双页窗口：1、2 → 3、4 → 5、6 …
+
+        与「拆分每份 N 页」无关：预览永远一次看两页，
+        翻一次前进 2 页，末页为奇数时右页为 None（只显示左边一页）。
+        """
         if self.total <= 0:
             return None, None
         l = max(0, min(self.left_idx, self.total - 1))
-        g = self._group_of(l)
-        r = min(self.total - 1, (g + 1) * self.per - 1)
-        return l, (r if r != l else None)
+        r = l + 1
+        return l, (r if r < self.total else None)
 
     def _ensure_pair(self):
         """只为当前页对的两页渲染位图（按需，不预渲染整本）。"""
@@ -824,12 +968,12 @@ class SplitDiagram(QWidget):
     def _prev(self):
         if self.total <= 0:
             return
-        self._go(self.left_idx - self.per)
+        self._go(self.left_idx - 2)     # 固定双页窗口：一次退两页
 
     def _next(self):
         if self.total <= 0:
             return
-        self._go(self.left_idx + self.per)
+        self._go(self.left_idx + 2)     # 固定双页窗口：一次进两页
 
     def _go(self, left: int):
         if self.total <= 0:
@@ -972,16 +1116,16 @@ class SplitDiagram(QWidget):
             p.setPen(Qt.PenStyle.NoPen)
             p.drawRect(QRectF(hx, top_h, w / 2, h - top_h - bot_h))
         can_prev = self.left_idx > 0
-        can_next = self.left_idx + self.per <= self.total - 1
+        can_next = self.left_idx + 2 < self.total
         p.setFont(f(11))
         p.setPen(c(T.INK if can_prev else T.TEXT_FAINT))
         p.drawText(QRectF(pad, h - bot_h, w / 2 - pad, bot_h),
                    int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
-                   "‹ 上一组（点左半边）" if can_prev else "")
+                   "‹ 上一页（点左半边）" if can_prev else "")
         p.setPen(c(T.INK if can_next else T.TEXT_FAINT))
         p.drawText(QRectF(w / 2, h - bot_h, w / 2 - pad, bot_h),
                    int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter),
-                   "下一组（点右半边）›" if can_next else "")
+                   "下一页（点右半边）›" if can_next else "")
         p.end()
 
 
@@ -1008,27 +1152,29 @@ class SplitPage(DocToolPage):
         src.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
         src.body.setAlignment(Qt.AlignmentFlag.AlignTop)
         self._card_split_widget = src
-        # 页脚按钮只管「当前列表里选中的那一个文件」；
-        # 批量导出走右上角全局「导出文件」，由它调 export()。
-        self.add_footer("请先导入要拆分的 PDF", "导出选中文件", self.export_selected)
+        # 底部「导出选中文件」已移除：导出统一走顶栏全局「导出文件」。
+        # 翻页条由基类钉在检查器底部，这里打开它。
+        self.show_nav_bar(with_paging=True)
 
     def _card_split(self) -> Card:
         """源文件 + 拆分设置合成一张卡。"""
-        card = Card("文件与拆分")
+        card = Card("文件与拆分", show_head=False)
         self.path_field = TextField("尚未选择 A4 PDF", align="left")
         self.path_field.setReadOnly(True)
         self.path_field.setToolTip("可一次导入多个 PDF，每个文件各自设置拆分页数")
         _row0 = Row("A4 PDF", self.path_field)
         card.add(_row0)
-        b = FlatButton("导入（可多选）", icon="plus")
+        b = FlatButton("导入（可多选）", icon="plus", primary=True)
         b.clicked.connect(self.pick)
-        b2 = FlatButton("清除")
-        b2.clicked.connect(self.clear)
-        _brow = btn_row(b, b2)
+        # 导入 + 清除 并排，一起铺满整行
+        self._btn_clear = FlatButton("清除")
+        self._btn_clear.clicked.connect(self.clear)
+        _brow = btn_row_full(b, self._btn_clear)
         card.add(_brow)
 
         self.files_list = QListWidget()
-        self.files_list.setMinimumHeight(240)     # 有下限，多余高度由 stretch=1 吃掉
+        # 固定高度（用户要求加长一倍）：原来 200 → 400
+        self.files_list.setFixedHeight(400)
         self.files_list.setFont(f(11))
         self.files_list.setWordWrap(False)
         # 关掉横向滚动条：长文件名靠 elide + 悬停提示，不撑出横向条
@@ -1048,31 +1194,37 @@ class SplitPage(DocToolPage):
         card.add(self.files_list, 1)
 
         self.per_field = NumField("5", "页")
-        self.per_field.setFixedWidth(78)
+        self.per_field.setFixedWidth(66)
         self.per_field.editingFinished.connect(self._on_per)
         per_row = QWidget()
         ph = QHBoxLayout(per_row)
         ph.setContentsMargins(0, 0, 0, 0)
         ph.setSpacing(6)
+        # 「每」标签改为自然宽度：「每5页 ± 页拆分·只改选中」一行太长时，
+        # 原来 52px 的固定宽度会把右侧文字挤出卡片（用户截图被截断处）。
         lb = QLabel("每")
         lb.setFont(f(12))
         lb.setStyleSheet("color:%s;background:transparent;" % T.TEXT_SUB)
-        lb.setFixedWidth(52)
         lb.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         ph.addWidget(lb, 0)
         # 减 / 加 两个小按钮，点一下就 ±1，不用手输
         minus = FlatButton("−", height=T.CTRL_H)
-        minus.setFixedWidth(30)
+        minus.setFixedWidth(26)
+        minus.setMinimumWidth(26)
         minus.clicked.connect(lambda: self._step_per(-1))
         ph.addWidget(minus, 0)
         ph.addWidget(self.per_field, 0)
         plus = FlatButton("+", height=T.CTRL_H)
-        plus.setFixedWidth(30)
+        plus.setFixedWidth(26)
+        plus.setMinimumWidth(26)
         plus.clicked.connect(lambda: self._step_per(1))
         ph.addWidget(plus, 0)
-        self.per_hint = Hint("页拆分 · 只改选中的文件", align="left")
-        self.per_hint.setWordWrap(False)      # 单行，不换行
-        self.per_hint.setMinimumWidth(1)
+        # 文案精简到 8 字，并允许被压缩（省略号），绝不把整行顶宽
+        self.per_hint = Hint("仅改选中项", align="left")
+        self.per_hint.setWordWrap(False)
+        self.per_hint.setMinimumWidth(0)
+        self.per_hint.setSizePolicy(QSizePolicy.Policy.Ignored,
+                                    QSizePolicy.Policy.Preferred)
         ph.addWidget(self.per_hint, 1)
         card.add(per_row)
 
@@ -1185,6 +1337,7 @@ class SplitPage(DocToolPage):
         self.per_hint.setText("页拆分 · 正在改：%s" % os.path.basename(self.items[row]["path"]))
         if not same or force:
             self._refresh()
+        self._sync_nav_buttons()
 
     def _on_pick_row(self, row: int):
         if row >= 0:
@@ -1229,6 +1382,21 @@ class SplitPage(DocToolPage):
         self._refresh()
 
     # ---------- 汇总与导出
+    def _nav_page_bounds(self):
+        """PDF 拆分：能不能翻到上一页 / 下一页（逐页，不按组）。"""
+        d = getattr(self, "diag", None)
+        if d is None or getattr(d, "total", 0) <= 0:
+            return False, False
+        return d.left_idx > 0, d.left_idx < d.total - 1
+
+    def _nav_step(self, delta: int):
+        """翻当前文件的页面（逐页 ±1），不是按组跳。"""
+        d = getattr(self, "diag", None)
+        if d is None or getattr(d, "total", 0) <= 0:
+            return
+        d._go(d.left_idx + delta)
+        self._sync_nav_buttons()
+
     def _refresh(self):
         it = self._current()
         if it is None:

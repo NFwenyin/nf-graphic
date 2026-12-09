@@ -595,98 +595,85 @@ def style_box(widget, decl: str, name: str = ""):
     return widget
 
 
-class Card(QFrame):
-    """白色圆角分组卡：标题行 + 内容区。"""
-
-    def __init__(self, title: str = "", parent=None):
-        super().__init__(parent)
-        self.setObjectName("Card")
-        self.setStyleSheet(
-            "QFrame#Card{background:%s;border:1px solid %s;border-radius:%dpx;}"
-            % (T.SURFACE, T.BORDER, T.R_CARD)
-        )
-        self._v = QVBoxLayout(self)
-        self._v.setContentsMargins(12, 9, 12, 10)
-        self._v.setSpacing(7)
-        self.title_label = None
-        if title:
-            self.title_label = QLabel(title)
-            self.title_label.setFont(f(13, 600))
-            self.title_label.setStyleSheet("color:%s;background:transparent;" % T.TEXT)
-            self._v.addWidget(self.title_label)
-            line = QFrame()
-            line.setFixedHeight(1)
-            line.setStyleSheet("background:%s;border:none;" % T.BORDER)
-            self._v.addWidget(line)
-        self.body = QVBoxLayout()
-        self.body.setContentsMargins(0, 0, 0, 0)
-        self.body.setSpacing(5)
-        self._v.addLayout(self.body)
-
-    def add(self, w, stretch: int = 0):
-        """往卡片正文追加控件。stretch>0 时该控件吃掉卡片剩余高度。"""
-        self.body.addWidget(w, stretch)
-        return w
-
-
-
 class Section(QFrame):
     """可折叠分区卡：折叠箭头 + 标题 + 右侧摘要。"""
 
-    def __init__(self, title: str, summary: str = "", expanded: bool = True, parent=None):
+    def __init__(self, title: str = "", summary: str = "", parent=None,
+                 show_head: bool = True):
+        """卡片容器。
+
+        show_head=False：整条标题栏不渲染，卡片直接是内容；
+        标题栏上的控件（复选框等）自动改挂到正文第一行（见 add_header）。
+        卡片固定展示，不支持折叠。
+        """
         super().__init__(parent)
+        self._show_head = bool(show_head)
         self.setObjectName("Section")
         self.setStyleSheet(
             "QFrame#Section{background:%s;border:1px solid %s;border-radius:%dpx;}"
             % (T.SURFACE, T.BORDER, T.R_CARD)
         )
-        self._expanded = expanded
-        self._hover = False
         v = QVBoxLayout(self)
-        v.setContentsMargins(12, 0, 12, 0)
+        # 卡片内边距：左右各 12，上 8；底部由 body 的 8 收尾，上下对等。
+        v.setContentsMargins(12, 8, 12, 0)
         v.setSpacing(0)
 
         self.head = QWidget()
         self.head.setStyleSheet("background:transparent;")
-        self.head.setFixedHeight(38)
-        self.head.setCursor(Qt.CursorShape.PointingHandCursor)
+        # 17 = 13px 标题文字 + 上下各 2px，刚好包住文字不浪费竖向空间
+        self.head.setMinimumHeight(17)
+        self.head.setMaximumHeight(17)
+        self.head.setCursor(Qt.CursorShape.ArrowCursor)
         h = QHBoxLayout(self.head)
         h.setContentsMargins(0, 0, 0, 0)
         h.setSpacing(6)
-        self.chev = QLabel()
-        self.chev.setFixedSize(12, 12)
-        self.chev.setStyleSheet("background:transparent;")
-        self.chev.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        h.addWidget(self.chev)
         self.title_label = QLabel(title)
         self.title_label.setFont(f(13, 600))
         self.title_label.setStyleSheet("color:%s;background:transparent;" % T.TEXT)
         self.title_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        # 标题可压缩：窄宽度下省略号，别把整栏 minimumSizeHint 顶宽（会产生横向滚动条）
+        self.title_label.setSizePolicy(QSizePolicy.Policy.Ignored,
+                                       QSizePolicy.Policy.Preferred)
+        self.title_label.setMinimumWidth(0)
         h.addWidget(self.title_label)
         h.addStretch(1)
         self.summary_label = QLabel(summary)
         self.summary_label.setFont(f(11))
         self.summary_label.setStyleSheet("color:%s;background:transparent;" % T.TEXT_HINT)
-        self.summary_label.setMinimumWidth(64)
+        self.summary_label.setMinimumWidth(0)
+        self.summary_label.setMaximumWidth(96)
+        self.summary_label.setSizePolicy(QSizePolicy.Policy.Ignored,
+                                         QSizePolicy.Policy.Preferred)
         self.summary_label.setAlignment(
             Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter)
         self.summary_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         h.addWidget(self.summary_label)
+        if not self._show_head or not (title or "").strip():
+            # 不显示标题栏：整条不占位（否则上方会凭空多出 19px）
+            self.head.hide()
         v.addWidget(self.head)
 
         self._body_wrap = QWidget()
         self._body_wrap.setStyleSheet("background:transparent;")
         self.body = QVBoxLayout(self._body_wrap)
-        self.body.setContentsMargins(0, 0, 0, 10)
-        self.body.setSpacing(5)
+        # 底部留白 8，与顶部 8 对等；行距 9 全卡片统一
+        self.body.setContentsMargins(0, 0, 0, 8)
+        self.body.setSpacing(9)
+        # 无标题栏时，摘要作为正文第一行小字（右对齐），保证状态不丢失
+        self._summary_inline = None
+        if not self._show_head:
+            self._summary_inline = QLabel("")
+            self._summary_inline.setFont(f(11))
+            self._summary_inline.setStyleSheet(
+                "color:%s;background:transparent;" % T.TEXT_HINT)
+            self._summary_inline.setAlignment(
+                Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            self._summary_inline.setFixedHeight(14)
+            self._summary_inline.setAttribute(
+                Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+            self._summary_inline.hide()
+            self.body.insertWidget(0, self._summary_inline)
         v.addWidget(self._body_wrap)
-        self._body_wrap.setVisible(expanded)
-        self._paint_chev()
-
-    def _paint_chev(self):
-        self.chev.setPixmap(icon_pix(
-            "chevron_right" if not self._expanded else "chevron_down",
-            12, T.TEXT_HINT, 1.6))
 
     def set_summary(self, text: str):
         # 摘要可能是一句说明（如「盖章范围仅受普通盖章影响」），
@@ -697,24 +684,31 @@ class Section(QFrame):
             self.summary_label.setMinimumWidth(max(64, fm.horizontalAdvance(text or "") + 4))
         except Exception:
             pass
+        # 无标题栏的卡片：摘要改写在正文第一行的右上角，
+        # 否则「未导入 / 0 枚」这类状态会随标题一起消失。
+        if not self._show_head and getattr(self, "_summary_inline", None) is not None:
+            t = (text or "").strip()
+            self._summary_inline.setText(t)
+            self._summary_inline.setVisible(bool(t))
 
     def add_header(self, w, gap: int = 10):
-        """把控件挂到折叠标题行右侧（摘要之前），折叠后仍然可见可点。"""
+        """把控件挂到标题行右侧；无标题栏的卡片则作为正文第一行。"""
+        if not self._show_head:
+            # 标题栏已隐藏：控件放到正文最前面，独占一行并靠右
+            box = QWidget()
+            box.setStyleSheet("background:transparent;")
+            box.setFixedHeight(T.CTRL_H)
+            hb = QHBoxLayout(box)
+            hb.setContentsMargins(0, 0, 0, 0)
+            hb.setSpacing(gap)
+            hb.addStretch(1)
+            hb.addWidget(w, 0)
+            self.body.insertWidget(0, box)
+            return w
         h = self.head.layout()
         h.insertSpacing(h.count() - 1, gap)
         h.insertWidget(h.count() - 1, w)
         return w
-
-    def set_expanded(self, on: bool):
-        if self._expanded == on:
-            return
-        self._expanded = on
-        self._body_wrap.setVisible(on)
-        self._paint_chev()
-
-    def mouseReleaseEvent(self, e):
-        if self.head.rect().contains(self.head.mapFrom(self, e.position().toPoint())):
-            self.set_expanded(not self._expanded)
 
     def add(self, w, stretch: int = 0):
         """往卡片正文追加控件。stretch>0 时该控件吃掉卡片剩余高度。"""
@@ -723,11 +717,17 @@ class Section(QFrame):
 
 
 class Row(QWidget):
-    """一行：左标签 + 右控件。"""
+    """一行：左标签 + 右控件。
+
+    统一固定为控件标准高度（T.CTRL_H = 27px）：
+    之前是 Preferred 策略，含滑杆/复选框这类矮控件的行会被压薄，
+    同一张卡片里行与行的高度不一致，看着「行距忽宽忽窄」。
+    """
 
     def __init__(self, label: str, widget: QWidget, label_w: int = 66, parent=None):
         super().__init__(parent)
         self.setStyleSheet("background:transparent;")
+        self.setFixedHeight(T.CTRL_H)
         h = QHBoxLayout(self)
         h.setContentsMargins(0, 0, 0, 0)
         h.setSpacing(8)
@@ -758,12 +758,40 @@ def btn_row(*buttons, label: str = "", spacing: int = 6) -> Row:
     return Row(label, box)
 
 
+def btn_row_full(*buttons, spacing: int = 8, equal: bool = True) -> QWidget:
+    """铺满卡片整行宽度的按钮组（不留左侧标签占位）。
+
+    与 btn_row 的区别：btn_row 返回 Row（左侧 66px 空标签），放进卡片后
+    按钮只占右边一截；这个工具返回纯容器，按钮均分整行宽度。
+
+    equal=True（默认）时强制等宽：先清掉各按钮的最小宽度约束再平均分配。
+    FlatButton 构造时会 setMinimumWidth(字宽 + 图标余量)，两个字数不同的
+    按钮最小宽度不等，stretch 无法把它们拉成一样宽（表现为「没均分满行」）。
+    """
+    box = QWidget()
+    box.setStyleSheet("background:transparent;")
+    h = QHBoxLayout(box)
+    h.setContentsMargins(0, 0, 0, 0)
+    h.setSpacing(spacing)
+    for b in buttons:
+        b.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        if equal:
+            # 解除最小/最大宽度限制，交给 stretch 均分
+            b.setMinimumWidth(0)
+            b.setMaximumWidth(16777215)
+        h.addWidget(b, 1)
+    return box
+
+
 class Hint(QLabel):
     def __init__(self, text: str, parent=None, align: str = "left"):
         super().__init__(text, parent)
         self.setFont(f(11))
         self.setStyleSheet("color:%s;background:transparent;" % T.TEXT_HINT)
         self.setWordWrap(True)
+        # 卡片内空间紧张时 QVBoxLayout 会把 Hint 压到 11px（文字只剩半行）。
+        # 给它一个最小高度下限，宁可让上层列表矮一点，也不让说明文字被裁掉。
+        self.setMinimumHeight(QFontMetrics(self.font()).height() + 2)
         # align="center"：副标题式注释，居中在对应控件下方
         # align="right"：靠右贴边（如印章规格卡底部说明）
         if align == "center":
@@ -934,9 +962,10 @@ class FlatButton(QWidget):
 
     def __init__(self, text: str, primary: bool = False, icon: str = "",
                  danger: bool = False, height: int = T.CTRL_H, fill: bool = False,
-                 parent=None):
+                 parent=None, font_size: int = 12):
         super().__init__(parent)
         self._text = text
+        self._fs = int(font_size)
         self._icon = icon
         self._primary = primary
         self._danger = danger
@@ -945,7 +974,7 @@ class FlatButton(QWidget):
         self._press = False
         self._enabled = True
         h = height
-        fm = QFontMetrics(f(12))
+        fm = QFontMetrics(f(self._fs))
         w = fm.horizontalAdvance(text) + (34 if icon else 22)
         self.setFixedHeight(h)
         self.setMinimumWidth(max(56, w))
@@ -965,7 +994,7 @@ class FlatButton(QWidget):
         if self._text == t:
             return
         self._text = t
-        fm = QFontMetrics(f(12))
+        fm = QFontMetrics(f(self._fs))
         self.setMinimumWidth(max(56, fm.horizontalAdvance(t) + (34 if self._icon else 22)))
         self.update()
 
@@ -1018,13 +1047,13 @@ class FlatButton(QWidget):
         p.setPen(QPen(c(bd), 1))
         p.setBrush(c(bg))
         p.drawRoundedRect(r, T.R_CTRL, T.R_CTRL)
-        fm = QFontMetrics(f(12, 500))
+        fm = QFontMetrics(f(self._fs, 500))
         tw = fm.horizontalAdvance(self._text)
         iw = 14 if self._icon else 0
         total = tw + (iw + 6 if iw else 0)
         x0 = (self.width() - total) / 2.0
         p.setPen(c(fg))
-        p.setFont(f(12, 500))
+        p.setFont(f(self._fs, 500))
         if iw:
             draw_icon(p, self._icon, QRectF(x0, (self.height() - 14) / 2, 14, 14), c(fg), 1.5)
             p.drawText(QRectF(x0 + iw + 6, 0, tw + 2, self.height()),
@@ -2137,6 +2166,11 @@ class TwoUpCanvas(QWidget):
         self._press_empty = None
         self._hover_left = False
         self._pan0 = QPointF(0, 0)
+        # 这两个属性原本只在 CanvasView 里定义，TwoUpCanvas 的 mouseReleaseEvent
+        # 却直接读 self._adjust_mode，一旦触发就抛 AttributeError，
+        # 表现正是「点击原图区没有反应、导入不了」。这里补上默认值。
+        self._adjust_mode = False
+        self._drag_from = None
         self.setMouseTracking(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.vbar = ScrollBar(True, self)
@@ -2245,8 +2279,9 @@ class TwoUpCanvas(QWidget):
 
     def mousePressEvent(self, e):
         if e.button() == Qt.MouseButton.LeftButton:
-            # 左联空着时，点它就是导入图片（右联空态不响应）
-            if self._left_empty() and self._left_area().contains(e.position()):
+            # 左联（原图窗口）任何时候单击都是导入图片 —— 不再要求它为空。
+            # 记下按下点，松开时若没移动超过 4px 才算单击，那 4px 以上算拖动平移。
+            if self._left_area().contains(e.position()):
                 self._press_empty = e.position()
                 e.accept()
                 return
@@ -2256,7 +2291,7 @@ class TwoUpCanvas(QWidget):
             e.accept()
 
     def mouseMoveEvent(self, e):
-        if self._press is None and self._left_empty():
+        if self._press is None:
             on = self._left_area().contains(e.position())
             cur = (Qt.CursorShape.PointingHandCursor if on
                    else Qt.CursorShape.ArrowCursor)
@@ -2287,7 +2322,7 @@ class TwoUpCanvas(QWidget):
             moved = e.position() - self._press_empty
             was_click = abs(moved.x()) < 4 and abs(moved.y()) < 4
             self._press_empty = None
-            if was_click and self._left_empty():
+            if was_click:
                 self.import_requested.emit()
             e.accept()
             return

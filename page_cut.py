@@ -16,12 +16,13 @@ import os
 from PIL import Image
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QFileDialog, QListWidget, QListWidgetItem, QMessageBox, QSizePolicy,
+    QFileDialog, QHBoxLayout, QListWidget, QListWidgetItem, QMessageBox,
+    QSizePolicy, QWidget,
 )
 
 from nfcore import (
     T, Section as Card, CheckRow, ComboField, FlatButton, Hint, NumField, Row, TextField,
-    TwoUpCanvas, btn_row, engine, f, pil_to_pix,
+    TwoUpCanvas, btn_row_full, engine, f, pil_to_pix,
 )
 from page_pdf import DocToolPage
 
@@ -56,6 +57,9 @@ class CutPage(DocToolPage):
 
         self.setAcceptDrops(True)
 
+        # 左侧只有双联画布（原图 / 抠图结果）；批量图片在右栏「文件」列表里切换，
+        # 选中后按 DELETE 删除 —— 不加缩略图墙（用户明确要求恢复原设计）。
+        self.grid = None
         self.canvas = TwoUpCanvas("原图", "抠图结果")
         self.canvas.files_dropped.connect(self._on_drop)
         # 左侧原图窗口空着时，点一下就是选图导入
@@ -64,27 +68,67 @@ class CutPage(DocToolPage):
 
         self.add_card(self._card_source())
         self.add_card(self._card_params())
+        # 检查器底部：删除选中 + 清除全部 + 翻页（按列表图片顺序上下选择）
+        self.show_nav_bar(with_paging=True)
         if self.use_presets:
             self.add_card(self._card_size())
 
     # ------------------------------------------------------------ 卡片
+    def _nav_step(self, delta: int):
+        """翻列表里的图片：上一张 / 下一张（按导入顺序逐张切换）。"""
+        if not self.items:
+            return
+        cur = self.sel if self.sel >= 0 else 0
+        target = max(0, min(cur + delta, len(self.items) - 1))
+        if target != cur:
+            self._select(target)
+        self._sync_nav_buttons()
+
+    def _nav_page_bounds(self):
+        """能不能切到上一张 / 下一张图片。"""
+        n = len(self.items)
+        cur = self.sel
+        return (n > 0 and cur > 0), (n > 0 and cur < n - 1)
+
+    def nav_remove_selected(self):
+        """删除列表里选中的那一张图片。"""
+        if not self.items:
+            QMessageBox.information(self, "提示", "还没有导入图片。")
+            return
+        cur = self.sel
+        if not (0 <= cur < len(self.items)):
+            QMessageBox.information(self, "提示", "请先在右侧列表里选中一张。")
+            return
+        del self.items[cur]
+        self.sel = min(cur, len(self.items) - 1) if self.items else -1
+        if self.items:
+            self._refresh_list()
+            self._select(self.sel)
+        else:
+            self.clear()
+        self._sync_nav_buttons()
+
     def _card_source(self) -> Card:
-        card = Card("文件")
+        card = Card("文件", show_head=False)
         self.path_field = TextField("尚未导入图片", align="left")
         self.path_field.setReadOnly(True)
         self.path_field.setToolTip("可一次导入多张；每张各自保存一套抠图参数")
         card.add(Row("待抠图片", self.path_field))
-        b = FlatButton("导入（可多选）", icon="plus")
+        b = FlatButton("导入（可多选）", icon="plus", primary=True)
         b.clicked.connect(self.pick)
+        # 导入 + 清除全部 并排，一起铺满整行
         b2 = FlatButton("清除全部")
         b2.clicked.connect(self.clear)
-        card.add(btn_row(b, b2))
+        card.add(btn_row_full(b, b2))
 
         # 批量列表：撑满剩余高度（与拆分/骑马钉页一致）
         self.files_list = QListWidget()
-        self.files_list.setMinimumHeight(150)
+        # 固定高度：导入 1 张和 20 张时列表都占同样的地方，
+        # 参数卡片不会因为张数变化忽高忽低（原来用 Expanding 会随卡片拉伸）。
+        # 超出部分走列表自己的竖向滚动条。
+        self.files_list.setFixedHeight(210)
         self.files_list.setSizePolicy(QSizePolicy.Policy.Expanding,
-                                      QSizePolicy.Policy.Expanding)
+                                      QSizePolicy.Policy.Fixed)
         self.files_list.setFont(f(11))
         self.files_list.setWordWrap(False)
         self.files_list.setHorizontalScrollBarPolicy(
@@ -106,22 +150,39 @@ class CutPage(DocToolPage):
         return card
 
     def _card_params(self) -> Card:
-        card = Card("抠图参数")
+        card = Card("抠图参数", show_head=False)
         white_label = "二维码去白底" if self.channel == "D" else "印章去白底"
         self.white_bg = CheckRow(white_label, True)
         self.white_bg.toggled.connect(self._on_param)
-        card.add_header(self.white_bg)
+
+        # 两个开关合并成一行：左「去白底」/ 右「覆盖为纯黑」。
+        # 原来都用 add_header 各占一行，白占了两行高度。
+        if self.channel == "D":
+            self.black_chk = CheckRow("覆盖为纯黑", False)
+            self.black_chk.toggled.connect(self._on_param)
+        else:
+            self.black_chk = None
+
+        _chk = QWidget()
+        _chk.setStyleSheet("background:transparent;")
+        _chk.setFixedHeight(T.CTRL_H)
+        _h = QHBoxLayout(_chk)
+        # 左 0 边距：复选框要紧贴卡片左边缘，不再跟下方 66px 参数标签列对齐
+        _h.setContentsMargins(0, 0, 0, 0)
+        _h.setSpacing(8)
+        # 红章/蓝章只有「印章去白底」一项 → 纯靠左；
+        # 二维码有「覆盖为纯黑」→ 左一项、右一项。
+        _h.addWidget(self.white_bg, 0)
+        if self.black_chk is not None:
+            _h.addStretch(1)
+            _h.addWidget(self.black_chk, 0)
+        else:
+            _h.addStretch(1)
+        card.add(_chk)     # 直接进 body，不再套 Row（Row 带 66px 标签占位）
 
         self.tol_field = NumField(str(self.default_tol), "")
         self.tol_field.editingFinished.connect(self._on_param)
         card.add(Row("%s容差" % self.tag, self.tol_field))
-
-        if self.channel == "D":
-            self.black_chk = CheckRow("覆盖为纯黑", False)
-            self.black_chk.toggled.connect(self._on_param)
-            card.add_header(self.black_chk)
-        else:
-            self.black_chk = None
 
         self.color_field = NumField("100", "%")
         self.color_field.editingFinished.connect(self._on_param)
@@ -133,7 +194,7 @@ class CutPage(DocToolPage):
         return card
 
     def _card_size(self) -> Card:
-        card = Card("导出尺寸")
+        card = Card("导出尺寸", show_head=False)
         self.size_combo = ComboField([x[0] for x in SIZE_PRESETS] + ["自定义"],
                                      ORIGINAL_IDX)
         self.size_combo.currentIndexChanged.connect(self._on_param)
@@ -232,6 +293,7 @@ class CutPage(DocToolPage):
         self.files_list.setVisible(len(self.items) > 0)
         self.path_field.setText(self._summary_text())
 
+
     def _summary_text(self) -> str:
         if not self.items:
             return ""
@@ -258,6 +320,7 @@ class CutPage(DocToolPage):
         if row >= 0:
             self._select(row)
 
+    # ------------------------------------------------------------ 缩略图墙
     # ------------------------------------------------------------ 导入
     def _on_drop(self, paths):
         imgs = [p for p in paths if p.lower().rsplit(".", 1)[-1] in IMG_EXTS]

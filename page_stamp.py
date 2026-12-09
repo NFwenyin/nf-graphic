@@ -13,13 +13,13 @@ from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QFontMetrics, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QFileDialog, QFrame, QHBoxLayout, QLabel, QMessageBox, QScrollArea,
-    QVBoxLayout, QWidget,
+    QSizePolicy, QVBoxLayout, QWidget,
 )
 
 from nfcore import (
-    T, CheckRow, ComboField, FlatButton, Hint, IconButton, NavStrip, NumField,
-    Row, ScrollBar, Section, Segment, StatusHint, TextField, c, draw_icon, engine, f,
-    icon_pix, pil_to_pix, style_box, btn_row, SlotField, SliderField,
+    T, CheckRow, ComboField, FlatButton, IconButton, NumField, btn_row_full,
+    Row, ScrollBar, Section, Segment, TextField, c, draw_icon, engine, f,
+    icon_pix, pil_to_pix, style_box, SlotField, SliderField,
 )
 
 # 「尺寸」预设下拉的序号 -> 直径(cm)；0 是「自定义」，不参与换算
@@ -60,9 +60,12 @@ class StampModel:
     """盖章几何与状态（移植自 v7 业务逻辑，去除 Tk 依赖）。"""
 
     def __init__(self):
-        eng = engine()
-        self.CM = eng.CM
-        self.MM = eng.MM
+        # CM / MM 只是两个单位换算常量（1cm / 1mm 对应的 PDF 点数）。
+        # 原先为取这两个值调了 engine()，会在启动瞬间把 563KB 的 nf_engine.py
+        # 整包加载进来（实测 309ms），是冷启动慢的主因。
+        # 这里直接内联同值常量，引擎推迟到真正盖章/渲染时才加载。
+        self.CM = 72.0 / 2.54
+        self.MM = 72.0 / 25.4
         self.pdf_path = None
         self.doc = None
         self.page = 0
@@ -75,6 +78,7 @@ class StampModel:
         self.range_text = ""
         self.contrast = 100.0
         self.deepen = 0.0
+        self.opacity = 100.0     # 印章透明度（%）：100 = 原样，越小越淡
 
     # ---------- 基础
     @property
@@ -370,7 +374,8 @@ class StampModel:
         黑/灰像素几乎不动——避免「勾了加深却看不出变化」。"""
         cf = max(0.5, min(2.0, self.contrast / 100.0))
         dp = max(0.0, min(100.0, self.deepen)) / 100.0
-        if abs(cf - 1.0) < 1e-6 and dp <= 0.0:
+        op0 = max(0.0, min(100.0, self.opacity)) / 100.0
+        if abs(cf - 1.0) < 1e-6 and dp <= 0.0 and op0 >= 1.0:
             return img
         has_a = img.mode in ("RGBA", "LA") or "transparency" in img.info
         alpha = img.getchannel("A") if has_a else None
@@ -401,12 +406,19 @@ class StampModel:
                 if lut_side:
                     g, b = g.point(lut_side), b.point(lut_side)
             rgb = Image.merge("RGB", (r, g, b))
-        if alpha is not None:
-            # 用 merge 而不是 putalpha：32 位图上 putalpha 会把第 1 通道写坏，
-            # 出现「灰色变红」的脏像素。
-            r2, g2, b2 = rgb.split()
-            return Image.merge("RGBA", (r2, g2, b2, alpha))
-        return rgb
+        op = max(0.0, min(100.0, self.opacity)) / 100.0
+        if alpha is None:
+            # 没有 alpha（白底图）又要调透明：先补一条全不透明通道再统一缩放
+            if op >= 1.0:
+                return rgb
+            alpha = Image.new("L", rgb.size, 255)
+        if op < 1.0:
+            # 透明度就是按比例缩 alpha：100% 原样，50% 半透，0% 全透明
+            alpha = alpha.point(lambda v: int(v * op))
+        # 用 merge 而不是 putalpha：32 位图上 putalpha 会把第 1 通道写坏，
+        # 出现「灰色变红」的脏像素。
+        r2, g2, b2 = rgb.split()
+        return Image.merge("RGBA", (r2, g2, b2, alpha))
 
     # ---------- 导出
     def export(self, out_dir: str) -> str:
@@ -418,7 +430,8 @@ class StampModel:
         base = os.path.splitext(os.path.basename(self.pdf_path))[0]
         suffix = "_签章.pdf" if self.split_mode else "_盖章.pdf"
         out = self._unique(os.path.join(out_dir, base + suffix))
-        enhance_on = (abs(self.contrast - 100.0) > 1e-6) or self.deepen > 0
+        enhance_on = ((abs(self.contrast - 100.0) > 1e-6) or self.deepen > 0
+                      or abs(getattr(self, "opacity", 100.0) - 100.0) > 1e-6)
         src = fitz.open(self.pdf_path)
         out_doc = fitz.open()
         try:
@@ -465,6 +478,8 @@ class StampCanvas(QWidget):
     zoom_changed = Signal(int)
     # 还没载入 PDF 时，单击画布就是要导入「待盖 PDF」
     import_requested = Signal()
+    # 已载入 PDF 时，单击画布左半 / 右半 = 上一页 / 下一页
+    page_step = Signal(int)
 
     def __init__(self, model: StampModel, parent=None):
         super().__init__(parent)
@@ -907,11 +922,16 @@ class StampCanvas(QWidget):
             kind = self._drag[0]
             self._drag = None
             if not self._moved:
-                # 只点不拖 → 把选中轮换到同一位置压着的下一枚，
-                # 否则两枚章落在同一位置时，上面那枚会把下面那枚永远挡住
                 hits = self._hits(e.position())
                 if len(hits) > 1 and self._sel in hits:
+                    # 只点不拖且点中多枚重叠的章 → 轮换选中下一枚，
+                    # 否则两枚章落在同一位置时，上面那枚会把下面那枚永远挡住
                     self._sel = hits[(hits.index(self._sel) + 1) % len(hits)]
+                elif not hits:
+                    # 只点不拖且点在空白处 → 按左右半边翻页。
+                    # 左半边上一页、右半边下一页，鼠标不用跑到角落点按钮。
+                    self.page_step.emit(
+                        -1 if e.position().x() < self.width() / 2.0 else 1)
             if self._moved or kind == "scale":
                 self.moved.emit()
             self._update_cursor(e.position())
@@ -976,8 +996,10 @@ class StampPage(QWidget):
             lambda v: self.zoom_label.setText("%d%%" % v))
         # 预览窗口空态单击 → 选「待盖 PDF」
         self.canvas.import_requested.connect(self.pick_pdf)
+        # 已载入 PDF 时，单击预览左半 / 右半 = 上一页 / 下一页
+        self.canvas.page_step.connect(self._on_canvas_page_step)
         lv.addWidget(self.canvas, 1)
-        lv.addWidget(self._nav_strip())
+        # 翻页已移到预览窗右上角（见 _nav_group），此处不再占一条
         root.addWidget(left, 1)
 
         # ---------- 检查器
@@ -1017,44 +1039,47 @@ class StampPage(QWidget):
         hint.setStyleSheet("color:%s;" % T.TEXT_FAINT)
         h.addWidget(hint)
         h.addStretch(1)
+        # 翻页控件：原本在画布下方居中，现移到预览窗口右上角（toolbar 右端）
+        h.addWidget(self._nav_group())
         return w
 
     # ---------- 翻页条
-    def _nav_strip(self) -> QWidget:
-        w = NavStrip()
+    def _nav_group(self) -> QWidget:
+        """预览窗右上角的翻页组：首页 / 上一页 / 第 N 页 / 下一页 / 末页 / 跳至。"""
+        w = QWidget()
+        w.setStyleSheet("background:transparent;")
+        h = QHBoxLayout(w)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.setSpacing(2)
         for icon, tip, fn in (("first", "首页", self.first_page),
                               ("chevron_left", "上一页", self.prev_page)):
-            b = IconButton(icon, 26, tip)
+            b = IconButton(icon, 24, tip)
             b.clicked.connect(fn)
-            w.center(b)
+            h.addWidget(b)
         self.page_label = QLabel("第 0 / 0 页")
-        self.page_label.setFont(f(12))
+        self.page_label.setFont(f(11))
         self.page_label.setStyleSheet("color:%s;background:transparent;" % T.TEXT_2)
-        self.page_label.setMinimumWidth(96)
+        self.page_label.setMinimumWidth(78)
         self.page_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        w.center(self.page_label)
+        h.addWidget(self.page_label)
         for icon, tip, fn in (("chevron_right", "下一页", self.next_page),
                               ("last", "末页", self.last_page)):
-            b = IconButton(icon, 26, tip)
+            b = IconButton(icon, 24, tip)
             b.clicked.connect(fn)
-            w.center(b)
-        # 跳转：挂在组尾，组首补等宽占位，翻页按钮组仍在画布正中
-        jump = QWidget()
-        jump.setStyleSheet("background:transparent;")
-        jh = QHBoxLayout(jump)
-        jh.setContentsMargins(10, 0, 0, 0)
-        jh.setSpacing(6)
+            h.addWidget(b)
+        # 跳至：跟在末尾，控件窄，不抢宽度
         jl = QLabel("跳至")
         jl.setFont(f(11))
         jl.setStyleSheet("color:%s;background:transparent;" % T.TEXT_HINT)
-        jh.addWidget(jl)
+        h.addWidget(jl)
         self.jump_field = NumField("", "")
-        self.jump_field.setFixedWidth(52)
+        self.jump_field.setFixedWidth(46)
         self.jump_field.editingFinished.connect(self._on_jump)
-        jh.addWidget(self.jump_field)
-        w.center(jump)
-        w.balance(jump)
-        self.nav_hint = w.note
+        h.addWidget(self.jump_field)
+        # nav_hint 仍需存在（_sync_nav 会写它），这里用不可见占位承接
+        self.nav_hint = QLabel("")
+        self.nav_hint.hide()
+        h.addWidget(self.nav_hint)
         return w
 
     def _on_jump(self):
@@ -1092,7 +1117,11 @@ class StampPage(QWidget):
         sc = QScrollArea()
         sc.setWidgetResizable(True)
         sc.setFrameShape(QFrame.Shape.NoFrame)
-        sc.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
+        # 原来 AlwaysOn：滚动条长期占 10px，内容区比卡片窄，
+        # 表现为「右侧留白比左侧多一截」。改成按需出现，不需要时不占位。
+        sc.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        # 检查器宽度固定，内容一律自适应；禁止横向滚动，避免底部多出一条横条
+        sc.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         sc.setStyleSheet(
             "QScrollArea{background:%s;border:none;}"
             "QScrollBar:vertical{background:%s;width:10px;margin:0;border-radius:5px;}"
@@ -1103,8 +1132,13 @@ class StampPage(QWidget):
         inner = QWidget()
         style_box(inner, "background:#F2F5F8;")
         iv = QVBoxLayout(inner)
-        iv.setContentsMargins(12, 12, 12, 20)
-        iv.setSpacing(9)
+        # 左右 12 与卡片内边距一致；上下 10/10、卡片间距 8：
+        # 原来上下 12/20 + 间距 9，总高超出视口 16px，滚动条长期占着
+        # 右侧 10px，视觉上就成了「右侧留白比左侧多一截」。
+        iv.setContentsMargins(12, 9, 12, 9)
+        # 卡片间距 6：小于卡片内行距 9，让「同一张卡里的行」更近、
+        # 「不同卡之间」稍分开，避免用户看到「卡间距比行距还粗」的错觉。
+        iv.setSpacing(6)
 
         self.sec_doc = self._card_source()
         self.sec_seal = self._card_seals()
@@ -1118,25 +1152,58 @@ class StampPage(QWidget):
 
         sc.setWidget(inner)
         v.addWidget(sc, 1)
-        v.addWidget(self._footer_export())
+
+        # 翻页按钮固定在检查器最底部（不随卡片滚动）：
+        # 原来它是滚动内容里的最后一张卡，参数一多就被挤到下面，
+        # 得滚动才能点到。现在贴在面板底边常驻，翻页随时可点。
+        v.addWidget(self._card_nav())
+        # 底部那个「请导入印章图片 / 导出盖章 PDF」按钮已移除：
+        # 导出统一走顶栏全局「导出文件」，这里再放一个只会重复。
         return wrap
 
+    def _on_canvas_page_step(self, delta: int):
+        """单击预览画布左/右半边：翻上一页 / 下一页。"""
+        if delta < 0:
+            self.prev_page()
+        else:
+            self.next_page()
+
+    def _card_nav(self) -> Section:
+        """右下角翻页卡：上一页 / 下一页两个黑色按钮，与右上角翻页组同一套功能。"""
+        # 空标题：这张卡贴在检查器最底部，按钮本身就写着「上一页 / 下一页」，
+        # 再加一行「翻页」标题会让上方留白比下方多出 19px（用户截图红框处）。
+        card = Section("", show_head=False)
+        # 不配图标：FlatButton 的图标恒画在文字左侧，chevron 带方向性，
+        # 视觉上会像文字前多出一个小符号。与骑马钉页保持一致，纯文字。
+        b_prev = FlatButton("上一页", primary=True, height=34)
+        b_prev.clicked.connect(self.prev_page)
+        b_next = FlatButton("下一页", primary=True, height=34)
+        b_next.clicked.connect(self.next_page)
+        # 用 btn_row_full：铺满整行，不留左侧 66px 标签占位
+        card.add(btn_row_full(b_prev, b_next))
+        self.nav_card_prev = b_prev
+        self.nav_card_next = b_next
+        return card
+
     def _card_source(self) -> Section:
-        card = Section("文件与签章", "未导入")
+        card = Section("文件与签章", "未导入", show_head=False)
         fld = TextField("尚未选择要盖章的 PDF", align="left")
         self.pdf_field = fld
-        b_in = FlatButton("导入", icon="plus")
+        b_in = FlatButton("导入", icon="plus", primary=True)
         b_in.clicked.connect(self.pick_pdf)
         b_cl = FlatButton("清除")
         b_cl.clicked.connect(self.clear_pdf)
         card.add(Row("待盖 PDF", fld))
-        card.add(btn_row(b_in, b_cl))
-        self.pdf_info = Hint("导入后可在左侧预览每一页，并拖动印章定位。")
-        card.add(self.pdf_info)
+        # 导入 + 清除 并排，一起铺满整行（btn_row 会留 66px 标签占位，
+        # 按钮只到卡片中间；btn_row_full 才是真正的通栏等宽）
+        card.add(btn_row_full(b_in, b_cl))
+        # 「共 N 页 · 已载入」不再在卡片里重复一行：页数、文件名、当前页
+        # 已由底部信息栏的 mid 段统一显示，卡片保持 2 行，检查器不出竖向滚动条。
+        self.pdf_info = None
         return card
 
     def _card_seals(self) -> Section:
-        card = Section("印章规格", "0 枚", expanded=True)
+        card = Section("印章规格", "0 枚", show_head=False)
         for idx, label in SEAL_ROWS:
             fld = SlotField("未导入")
             fld.setToolTip("点击导入印章图片；已导入时点右侧 × 清除")
@@ -1172,31 +1239,57 @@ class StampPage(QWidget):
         sh.addWidget(self.cm_field, 1)
         card.add(size_row)
 
-        # 对比度与「重置图章位置」同行：左边数值、右边按钮，均分宽度
+        # 对比度 + 透明度：两个窄数值框并排，右侧跟「重置位置」按钮。
+        # 原来对比度框独占一大格、按钮再占一格，数值框过宽显得空。
         self.contrast_field = NumField("100", "%")
         self.contrast_field.editingFinished.connect(self._on_enhance)
-        reset = FlatButton("重置图章位置")
+        self.opacity_field = NumField("100", "%")
+        self.opacity_field.editingFinished.connect(self._on_opacity)
+
+        reset = FlatButton("重置位置")
         reset.clicked.connect(self.reset_all_positions)
+
         row = QWidget()
         rh = QHBoxLayout(row)
         rh.setContentsMargins(0, 0, 0, 0)
-        rh.setSpacing(8)      # 与 Row 默认间距一致
-        clbl = QLabel("对比度")
-        clbl.setFont(f(12))
-        clbl.setStyleSheet("color:%s;background:transparent;" % T.TEXT_SUB)
-        clbl.setFixedWidth(52)          # 与 Row 标签实测宽度 52 一致
-        clbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        rh.addWidget(clbl, 0)
-        # 数值框与按钮等宽，两列对齐上一行的「尺寸/大小」
-        rh.addWidget(self.contrast_field, 1)
+        rh.setSpacing(6)
+
+        def _lab(t, w=46):
+            lb = QLabel(t)
+            lb.setFont(f(12))
+            lb.setStyleSheet("color:%s;background:transparent;" % T.TEXT_SUB)
+            lb.setFixedWidth(w)
+            lb.setAlignment(Qt.AlignmentFlag.AlignRight
+                            | Qt.AlignmentFlag.AlignVCenter)
+            return lb
+
+        rh.addWidget(_lab("对比度"), 0)
+        rh.addWidget(self.contrast_field, 0)
+        rh.addWidget(_lab("透明度", 46), 0)
+        rh.addWidget(self.opacity_field, 0)
         rh.addWidget(reset, 1)
+        # 两个数值框只吃固定窄宽，多余宽度全给「重置位置」。
+        # 检查器固定 384px：12+46+6+66+6+46+6+66+6+按钮+12，按钮能拿到 112px 左右。
+        for fld in (self.contrast_field, self.opacity_field):
+            fld.setFixedWidth(66)
+            fld.setMinimumWidth(66)
+            fld.setMaximumWidth(66)
         card.add(row)
         return card
+
+    def _on_opacity(self):
+        """透明度数值变化：写进模型并重绘预览。"""
+        try:
+            v = float(self.opacity_field.value(100) or 100)
+        except Exception:
+            v = 100.0
+        self.m.opacity = max(0.0, min(100.0, v))
+        self.canvas.refresh()
 
     def _card_mode(self) -> Section:
         # 标题右侧原来是「骑缝章」三个字（摘要位），改成说明盖章范围的语义：
         # 「盖章范围」只在普通盖章下生效，骑缝章按整本均分，不受它影响。
-        card = Section("盖章方式", "盖章范围仅受普通盖章影响")
+        card = Section("盖章方式", "盖章范围仅受普通盖章影响", show_head=False)
         self.seg = Segment(["普通盖章", "骑缝章"], 1, height=T.CTRL_H)
         self.seg.changed.connect(self._on_mode)
         card.add(Row("方式", self.seg))
@@ -1217,32 +1310,55 @@ class StampPage(QWidget):
 
     def _card_enhance(self) -> Section:
         # 默认展开：这两项是常用开关，折叠起来反而多点一次
-        card = Section("图像处理", expanded=True)
+        card = Section("图像处理", show_head=False)
         card.summary_label.hide()
-        # 「印章去白底」默认勾选，挂在标题行右侧，折叠时也能直接切
-        self.chk_white = CheckRow("印章去白底", True)
-        self.chk_white.toggled.connect(self._on_white_removed)
-        card.add_header(self.chk_white)
-        # 「加深黑红蓝」挂标题行，与去白底并排
+        # ── 第 1 行：加深黑红蓝 勾选 + 滑杆 + 数值（三者同一行）──
         self.chk_rgb = CheckRow("加深黑红蓝", False)
         self.chk_rgb.toggled.connect(self._on_deepen_rgb)
-        card.add_header(self.chk_rgb)
 
-        # 加深滑杆：0–100，功能等同原来的「加深黑红蓝」强度
-        # （勾选开关仍保留，勾上就直接给到 40，滑杆可再细调）
         self.deepen_slider = SliderField(0, 100, 0, "")
         self.deepen_slider.changed.connect(self._on_deepen_slider)
+        # 滑杆缩短：原来占满剩余宽度，现在给个克制的宽度，把位置让给勾选框
+        self.deepen_slider.setFixedWidth(120)
+        self.deepen_slider.setSizePolicy(QSizePolicy.Policy.Fixed,
+                                         QSizePolicy.Policy.Fixed)
         # 默认没勾「加深黑红蓝」：滑杆锁住，点了弹提示
         self.deepen_slider.set_switch_enabled(
-            False, "请先勾选右侧「加深黑红蓝」，再拖动此滑杆调整加深强度。")
+            False, "请先勾选「加深黑红蓝」，再拖动此滑杆调整加深强度。")
+
         # 隐藏的数值载体：_on_enhance / 重置 / 导出都读 deepen_field，
         # 保留它让旧的读写路径不用改，滑杆负责改写它的值。
         self.deepen_field = NumField("0", "")
         self.deepen_field.hide()
-        deep_row = Row("加深", self.deepen_slider)
-        card.add(deep_row)
 
-        card.add(Hint("勾选后自动去掉印章图片的白底，仅保留印章墨迹。", align="right"))
+        _r1 = QWidget()
+        _r1.setStyleSheet("background:transparent;")
+        _r1.setFixedHeight(T.CTRL_H)
+        _h1 = QHBoxLayout(_r1)
+        _h1.setContentsMargins(0, 0, 0, 0)
+        _h1.setSpacing(10)
+        _h1.addWidget(self.chk_rgb, 0)
+        _h1.addWidget(self.deepen_slider, 0)
+        _h1.addStretch(1)
+        card.add(Row("", _r1, label_w=0))
+
+        # ── 第 2 行：印章去白底 勾选 + 说明（同一行，说明精简为一句）──
+        self.chk_white = CheckRow("印章去白底", True)
+        self.chk_white.toggled.connect(self._on_white_removed)
+
+        _r2 = QWidget()
+        _r2.setStyleSheet("background:transparent;")
+        _r2.setFixedHeight(T.CTRL_H)
+        _h2 = QHBoxLayout(_r2)
+        _h2.setContentsMargins(0, 0, 0, 0)
+        _h2.setSpacing(10)
+        _h2.addWidget(self.chk_white, 0)
+        _r2_lb = QLabel("自动去白底，仅留墨迹")
+        _r2_lb.setFont(f(11))
+        _r2_lb.setStyleSheet("color:%s;background:transparent;" % T.TEXT_HINT)
+        _h2.addWidget(_r2_lb, 0)
+        _h2.addStretch(1)
+        card.add(Row("", _r2, label_w=0))
         return card
 
     def reset_all_positions(self):
@@ -1306,34 +1422,9 @@ class StampPage(QWidget):
         box.add(row)
         return b
 
-    def _footer_export(self) -> QWidget:
-        """导出区钉在检查器底部，不随参数滚动。"""
-        w = QWidget()
-        style_box(w, "background:%s;border-top:1px solid %s;" % (T.SURFACE, T.BORDER))
-        v = QVBoxLayout(w)
-        # 上 11 + 按钮 34 + 下 11 = 56 = T.FOOT_H：与画布下方翻页条等高，分隔线才对平
-        # 右边距 22 = 滚动条 10 + 卡片 12，导出按钮右边缘才和参数卡对齐
-        v.setContentsMargins(12, 11, 22, 11)
-        v.setSpacing(0)
-        self._btn_action = "导出盖章 PDF"
-        self._btn_hint = "请先导入 PDF 与印章"
-        b = FlatButton(self._btn_hint, primary=True, height=34, fill=True)
-        b.clicked.connect(self.export)
-        b.set_enabled(False)
-        v.addWidget(b)
-        self.out_btn = b
-        self.out_hint = StatusHint(self.status, "")
-        return w
-
     def set_action_ready(self, ready: bool, note: str = None):
-        b = getattr(self, "out_btn", None)
-        if b is None:
-            return
-        b.setText(self._btn_action if ready else self._btn_hint)
-        b.set_icon("export" if ready else "")
-        b.set_enabled(bool(ready))
-        if note is not None and getattr(self, "out_hint", None) is not None:
-            self.out_hint.setText(note)
+        """底部导出按钮已取消（改走顶栏全局「导出文件」），保留空实现兼容旧调用。"""
+        return
 
     # ---------- 事件
     def dragEnterEvent(self, e):
@@ -1369,8 +1460,9 @@ class StampPage(QWidget):
             QMessageBox.warning(self, "无法打开", "无法打开 PDF：%s" % e)
             return
         self.pdf_field.setText(os.path.basename(path))
-        self.pdf_info.setText("共 %d 页 · 已载入" % self.m.page_count)
-        self.pdf_info.setToolTip(path)
+        if self.pdf_info is not None:
+            self.pdf_info.setText("共 %d 页 · 已载入" % self.m.page_count)
+            self.pdf_info.setToolTip(path)
         self.canvas.refresh()
         self._sync_nav()
         self._sync_empty()
@@ -1384,7 +1476,8 @@ class StampPage(QWidget):
         self.m.doc = None
         self.m.pdf_path = None
         self.pdf_field.clear()
-        self.pdf_info.setText("导入后可在左侧预览每一页，并拖动印章定位。")
+        if self.pdf_info is not None:
+            self.pdf_info.setText("导入后可在左侧预览每一页，并拖动印章定位。")
         self.canvas.refresh()
         self._sync_nav()
         self._sync_empty()
@@ -1599,7 +1692,8 @@ class StampPage(QWidget):
             ("%d 页" % self.m.page_count) if self.m.doc else "未导入")
         self.sec_seal.set_summary("%d 枚" % len(self.m.seals))
         # 方式卡右侧固定为「盖章范围仅受普通盖章影响」的说明，不再随方式变字
-        self.sec_mode.set_summary("盖章范围仅受普通盖章影响")
+        # 说明型摘要不占行：它是一句解释，不是状态，去掉后卡片更紧凑
+        self.sec_mode.set_summary("")
         self.sec_enh.set_summary(
             "标准" if abs(self.m.contrast - 100) < 1e-6 and self.m.deepen == 0
             else "对比度 %d%% / 加深 %d" % (self.m.contrast, self.m.deepen))

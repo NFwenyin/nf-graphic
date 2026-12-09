@@ -274,6 +274,7 @@ class ThumbGrid(QScrollArea):
         self._cells = []
         self._drop_idx = -1
         self.selected = -1
+        self._empty.setParent(self._inner)
         self._grid.addWidget(self._empty, 0, 0, 1, self.COLS)
         self._empty.show()
         if self._empty_clickable:
@@ -309,7 +310,12 @@ class ThumbGrid(QScrollArea):
         self.clear()
         if not entries:
             return
+        # 必须把 _empty 从布局里摘掉，只 hide() 不够：它还占着 (0,0) 且横跨全部列，
+        # 随后 addWidget(cell, 0, 0) 会与它重叠，Qt 会把后加的 cell 隐藏掉，
+        # 表现为「缩略图墙一片空白、格子都在但不可见」。
         self._empty.hide()
+        self._grid.removeWidget(self._empty)
+        self._empty.setParent(None)
         box = self._col_box()
         self._cur_box = box
         for i, (pm, name, cap) in enumerate(entries):
@@ -320,6 +326,7 @@ class ThumbGrid(QScrollArea):
                 cell.dragging.connect(self._on_drag)
                 cell.dropped.connect(self._on_drop)
             self._grid.addWidget(cell, i // self.COLS, i % self.COLS)
+            cell.show()      # 父控件此前可能未显示，显式 show 才能立即画出缩略图
             self._cells.append(cell)
         self.set_selected(sel if 0 <= sel < len(entries) else -1)
         if self._empty_clickable:
@@ -520,8 +527,12 @@ class IdPage(DocToolPage):
         self.btn_clr.clicked.connect(self.clear)
         self.btn_one = FlatButton("导出选中图片", height=HEAD_H)
         self.btn_one.clicked.connect(self.export_one)
+        # 「删除选中」：删掉导入窗口里当前点选的那一张
+        self.btn_del = FlatButton("删除选中", height=HEAD_H)
+        self.btn_del.clicked.connect(self.remove_selected)
 
-        left, lv = self._column([], lhead=(self.btn_imp, self.btn_clr))
+        # 导入按钮横向居中在导入窗口上方（清除全部已移到右下翻页条左侧）
+        left, lv = self._column([], center=[self.btn_imp])
         self.src_grid = ThumbGrid((120, 120), reorderable=True)
         self.src_grid.picked.connect(self._on_pick_src)
         self.src_grid.reordered.connect(self._on_reorder)
@@ -612,6 +623,9 @@ class IdPage(DocToolPage):
         h.setContentsMargins(10, 0, 10, 0)
         h.setSpacing(8)
         h.addStretch(1)
+        # 清除全部放最左（原在导入窗口标题位，现移到这里）
+        self.btn_clr.setFixedHeight(26)
+        h.addWidget(self.btn_clr)
         self.prev_btn = FlatButton("上一页", height=26)
         self.prev_btn.clicked.connect(lambda: self._page_nav(-1))
         self.page_lbl = QLabel("未导入图片")
@@ -625,6 +639,9 @@ class IdPage(DocToolPage):
         h.addWidget(self.prev_btn)
         h.addWidget(self.page_lbl)
         h.addWidget(self.next_btn)
+        # 删除选中放最右：删掉导入窗口点选的那一张
+        self.btn_del.setFixedHeight(26)
+        h.addWidget(self.btn_del)
         h.addStretch(1)
         return box
 
@@ -824,6 +841,17 @@ class IdPage(DocToolPage):
         self.gap_field.setText("%.0f" % DEFAULT_GAP)
         self.chk_gray.setChecked(False)
         # 导出格式由顶栏统一管理，这里不再重置
+
+    def remove_selected(self):
+        """删除导入窗口里当前点选的那一张（右下「删除选中」按钮）。"""
+        if not self.items:
+            QMessageBox.information(self, "提示", "还没有导入图片。")
+            return
+        i = getattr(self, "sel", -1)
+        if not (0 <= i < len(self.items)):
+            QMessageBox.information(self, "提示", "请先在导入窗口点选一张图片。")
+            return
+        self.remove_one(i)
 
     def remove_one(self, i: int):
         """删除导入窗口里的第 i 张（DELETE 键 / 右键菜单共用）。"""

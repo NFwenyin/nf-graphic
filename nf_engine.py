@@ -203,33 +203,20 @@ except ImportError:
     except ImportError:
         fitz = None
 
-# ══ 全局导出颜色模式（RGB 默认 / CMYK 印刷；导航行单选，自动记忆）══
+# ══ 导出颜色模式：已固定为 RGB（CMYK 下线，保留占位避免调用点报错）══
 EXPORT_CMYK = {"on": False}
 
 # ══ 全局 UI 缩放比例（字体/预览图/缩略图统一基准；窗口尺寸驱动，全局生效）══
 
 
 def _cmyk_img(img):
-    """导出颜色模式统一转换：CMYK 开启且格式支持时转 CMYK，否则原样。"""
-    return img.convert("CMYK") if EXPORT_CMYK["on"] and img.mode != "CMYK" else img
+    """颜色模式固定 RGB：原样返回（CMYK 已下线）。"""
+    return img
 
 
 def _pdf_save_maybe_cmyk(doc, dst):
-    """PDF 落盘统一入口：RGB 模式直存（矢量保留）；CMYK 模式整本
-    200DPI 栅格化 → CMYK JPEG 图像型 PDF（PIL 写入 DeviceCMYK）。"""
-    if not EXPORT_CMYK["on"]:
-        doc.save(dst, garbage=3, deflate=True)
-        return
-    out = fitz.open()
-    for page in doc:
-        img = _pixmap_image(page, 200 / 72)
-        buf = io.BytesIO()
-        img.convert("CMYK").save(buf, format="JPEG", quality=95, subsampling=0)
-        pw, ph = page.rect.width, page.rect.height
-        out.new_page(width=pw, height=ph).insert_image(
-            fitz.Rect(0, 0, pw, ph), stream=buf.getvalue())
-    out.save(dst, garbage=3, deflate=True)
-    out.close()
+    """PDF 落盘统一入口：直存，矢量与文字原样保留（CMYK 分支已下线）。"""
+    doc.save(dst, garbage=3, deflate=True)
 
 
 # ══ 全局导出 DPI（顶栏七档）══════════════════════════════════
@@ -264,10 +251,9 @@ def _pdf_save_with_dpi(doc, dst):
 
     · DPI = 原图 / 纯矢量 PDF  → 直存，矢量与文字原样保留
     · 图片型 PDF 且指定了 DPI → 按目标 DPI 重新光栅化后再存
-    · CMYK 开启              → 交给 _pdf_save_maybe_cmyk 走 CMYK 图像型
     """
     dpi = int(EXPORT_DPI.get("value") or 0)
-    if EXPORT_CMYK["on"] or dpi <= 0 or _pdf_is_vector_only(doc):
+    if dpi <= 0 or _pdf_is_vector_only(doc):
         _pdf_save_maybe_cmyk(doc, dst)
         return
     out = fitz.open()
