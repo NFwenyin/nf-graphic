@@ -19,7 +19,7 @@ import tempfile
 import time
 import zipfile
 
-APP_VERSION = "9.1.8"
+APP_VERSION = "9.1.10"
 
 GITHUB_OWNER = "NFwenyin"
 GITHUB_REPO = "nf-graphic"
@@ -357,9 +357,77 @@ def run_detached(args, cwd=None) -> bool:
             return False
 
 
+def cleanup_downloads(exclude: str = "", keep_setup: bool = False) -> int:
+    """清掉更新目录里的下载残留，返回释放的字节数。
+
+    历史遗留问题：每更新一次就在 LOCALAPPDATA\\NFStudioUpdater 留下一个
+    补丁 zip（7MB）或全量安装包（565MB），从不清理。用户实测累积到 609MB。
+
+    保留规则：
+      · rollout.log        永远保留（排查用，几 KB）
+      · exclude            正在使用的那一个文件（例如刚下载、马上要解压的补丁）
+      · keep_setup=True    保留全量安装包（补丁更新时不清，万一还要全量兜底）
+    """
+    freed = 0
+    try:
+        if not os.path.isdir(UPDATE_DIR):
+            return 0
+    except Exception:
+        return 0
+
+    excl = os.path.normcase(os.path.abspath(exclude)) if exclude else ""
+
+    def _rm(path):
+        nonlocal freed
+        ap = os.path.normcase(os.path.abspath(path))
+        if excl and ap == excl:
+            return
+        try:
+            if os.path.isdir(path):
+                import shutil as _sh
+                for r, _d, fs in os.walk(path):
+                    for f in fs:
+                        fp = os.path.join(r, f)
+                        try:
+                            if os.path.exists(fp):
+                                freed += os.path.getsize(fp)
+                        except OSError:
+                            pass
+                _sh.rmtree(path, ignore_errors=True)
+            elif os.path.isfile(path):
+                sz = os.path.getsize(path)
+                os.remove(path)
+                freed += sz
+        except Exception as e:
+            log("cleanup skip %s: %s" % (path, e))
+
+    try:
+        for name in os.listdir(UPDATE_DIR):
+            low = name.lower()
+            full = os.path.join(UPDATE_DIR, name)
+            if low == "rollout.log":
+                continue
+            if low.startswith(PATCH_PREFIX.lower()) and low.endswith(".zip"):
+                _rm(full)
+            elif low == INSTALLER_ASSET.lower():
+                if not keep_setup:
+                    _rm(full)
+            elif low in ("stage", "rollout.bat", "rollout.vbs"):
+                _rm(full)
+    except Exception as e:
+        log("cleanup list failed: %s" % e)
+
+    if freed:
+        log("cleanup freed %.1f MB" % (freed / 1024.0 / 1024.0))
+    return freed
+
+
 def apply_patch(zip_path: str) -> bool:
     """解压补丁里的 exe，写 rollout 脚本并脱离启动。返回是否已安排落地。"""
     try:
+        # 先清掉上一次留下的补丁 zip / 旧 stage，避免越积越多；
+        # 排除当前这个 zip（正要用它解压），并保留安装包以备全量兜底。
+        cleanup_downloads(exclude=zip_path, keep_setup=True)
         os.makedirs(UPDATE_DIR, exist_ok=True)
         stage = os.path.join(UPDATE_DIR, "stage")
         os.makedirs(stage, exist_ok=True)
@@ -425,6 +493,13 @@ def check(current: str = None):
     """
     cur = current or APP_VERSION
     log("check start current=%s packaged=%s" % (cur, is_packaged()))
+    # 启动即清理上一次更新留下的下载残留（补丁 zip / stage / 全量安装包）。
+    # 此刻新版本已经在跑，旧文件肯定用不到了；不清理的话每次更新都会
+    # 在 LOCALAPPDATA\NFStudioUpdater 累积（用户实测累积到 609MB）。
+    try:
+        cleanup_downloads()
+    except Exception as e:
+        log("startup cleanup failed: %s" % e)
     if not is_packaged():
         # 源码运行（python main.py）：不连 GitHub。开发时反复启动会打满匿名限额，
         # 而且源码状态的版本号不代表用户装的版本，查了也没有意义。
