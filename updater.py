@@ -19,7 +19,7 @@ import tempfile
 import time
 import zipfile
 
-APP_VERSION = "9.1.7"
+APP_VERSION = "9.1.8"
 
 GITHUB_OWNER = "NFwenyin"
 GITHUB_REPO = "nf-graphic"
@@ -377,9 +377,11 @@ def apply_patch(zip_path: str) -> bool:
                 .replace("__LOG__", rollout_log_path()))
         with open(bat, "w", encoding="mbcs", errors="replace") as fh:
             fh.write(body)
-        # 两层脱离：start 自己创建新进程并立即返回，cmd 退出不影响它；
-        # run_detached 再给三条旗标，保证脚本能从主程序的作业对象里逃出去。
-        return run_detached(["cmd.exe", "/c", "start", "", "/min", bat])
+        # 直接用 cmd /c 执行 bat，不再套 start：
+        #   · start 会新建一个控制台窗口，用户能看到黑窗口（甚至里面的报错）；
+        #   · run_detached 已带 DETACHED_PROCESS，cmd 本身就无窗口、且不挂在
+        #     主程序进程树下，主程序退出不会连带杀掉它，start 已无必要。
+        return run_detached(["cmd.exe", "/c", bat])
     except Exception as e:
         log("apply patch failed: %s" % e)
         return False

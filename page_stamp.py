@@ -60,9 +60,12 @@ class StampModel:
     """盖章几何与状态（移植自 v7 业务逻辑，去除 Tk 依赖）。"""
 
     def __init__(self):
-        eng = engine()
-        self.CM = eng.CM
-        self.MM = eng.MM
+        # CM / MM 只是两个单位换算常量（1cm / 1mm 对应的 PDF 点数）。
+        # 原先为取这两个值调了 engine()，会在启动瞬间把 563KB 的 nf_engine.py
+        # 整包加载进来（实测 309ms），是冷启动慢的主因。
+        # 这里直接内联同值常量，引擎推迟到真正盖章/渲染时才加载。
+        self.CM = 72.0 / 2.54
+        self.MM = 72.0 / 25.4
         self.pdf_path = None
         self.doc = None
         self.page = 0
