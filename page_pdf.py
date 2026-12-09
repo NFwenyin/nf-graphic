@@ -171,21 +171,36 @@ class DocToolPage(QWidget):
         self._sync_nav_buttons()
 
     def _nav_step(self, delta: int):
-        """按顺序切到上一个 / 下一个 PDF（到头不循环，按钮自动置灰）。"""
-        items = getattr(self, "items", None) or []
-        if not items:
+        """翻当前文件的页面（上一面 / 下一面），按顺序逐面翻，不按组跳。
+
+        注意：这里翻的是 self.idx（当前 PDF 内的页序号），不是 self.sel
+        （列表里选中的是哪个文件）—— 选文件请在左侧列表点。
+        """
+        if not (getattr(self, "items", None) or []):
             return
-        cur = getattr(self, "sel", -1)
-        if cur < 0:
-            cur = 0
-        target = max(0, min(cur + delta, len(items) - 1))
-        if target != cur:
-            # 两页的 _select 第二参数名不同（force_render / force），用位置参数最稳
-            self._select(target, True)
+        self._goto(delta)          # 骑马钉：_goto(±1) 逐面翻
         self._sync_nav_buttons()
 
     def _sync_nav_buttons(self):
-        """没文件或到头时把对应按钮置灰，避免点了没反应。"""
+        """到第一面 / 最后一面时把对应按钮置灰，避免点了没反应。"""
+        can_prev, can_next = self._nav_page_bounds()
+        for b, enabled in ((getattr(self, "nav_card_prev", None), can_prev),
+                           (getattr(self, "nav_card_next", None), can_next)):
+            if b is not None:
+                try:
+                    b.set_enabled(bool(enabled))
+                except Exception:
+                    pass
+
+    def _nav_page_bounds(self):
+        """子类返回 (能否上一面, 能否下一面)。默认按文件数兜底。"""
+        items = getattr(self, "items", None) or []
+        n = len(items)
+        cur = getattr(self, "sel", -1)
+        return (n > 0 and cur > 0), (n > 0 and cur < n - 1)
+
+    def _sync_nav_buttons_legacy(self):
+        """（保留旧实现备查，当前不再调用。）"""
         items = getattr(self, "items", None) or []
         n = len(items)
         cur = getattr(self, "sel", -1)
@@ -750,6 +765,14 @@ class SaddlePage(DocToolPage):
         if self._booklet() is None:
             return
         self._goto(-1 if zone < 0 else 1)
+
+    def _nav_page_bounds(self):
+        """骑马钉：能不能翻到上一面 / 下一面（按当前文件的页数）。"""
+        bk = self._booklet()
+        if bk is None:
+            return False, False
+        n = bk.page_count
+        return self.idx > 0, self.idx < n - 1
 
     def _goto(self, d):
         bk = self._booklet()
@@ -1345,6 +1368,21 @@ class SplitPage(DocToolPage):
         self._refresh()
 
     # ---------- 汇总与导出
+    def _nav_page_bounds(self):
+        """PDF 拆分：能不能翻到上一页 / 下一页（逐页，不按组）。"""
+        d = getattr(self, "diag", None)
+        if d is None or getattr(d, "total", 0) <= 0:
+            return False, False
+        return d.left_idx > 0, d.left_idx < d.total - 1
+
+    def _nav_step(self, delta: int):
+        """翻当前文件的页面（逐页 ±1），不是按组跳。"""
+        d = getattr(self, "diag", None)
+        if d is None or getattr(d, "total", 0) <= 0:
+            return
+        d._go(d.left_idx + delta)
+        self._sync_nav_buttons()
+
     def _refresh(self):
         it = self._current()
         if it is None:

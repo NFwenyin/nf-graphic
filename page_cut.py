@@ -67,12 +67,28 @@ class CutPage(DocToolPage):
 
         self.add_card(self._card_source())
         self.add_card(self._card_params())
-        # 检查器底部：删除选中 + 清除全部（基类统一实现）
-        self.show_nav_bar(with_paging=False)
+        # 检查器底部：删除选中 + 清除全部 + 翻页（按列表图片顺序上下选择）
+        self.show_nav_bar(with_paging=True)
         if self.use_presets:
             self.add_card(self._card_size())
 
     # ------------------------------------------------------------ 卡片
+    def _nav_step(self, delta: int):
+        """翻列表里的图片：上一张 / 下一张（按导入顺序逐张切换）。"""
+        if not self.items:
+            return
+        cur = self.sel if self.sel >= 0 else 0
+        target = max(0, min(cur + delta, len(self.items) - 1))
+        if target != cur:
+            self._select(target)
+        self._sync_nav_buttons()
+
+    def _nav_page_bounds(self):
+        """能不能切到上一张 / 下一张图片。"""
+        n = len(self.items)
+        cur = self.sel
+        return (n > 0 and cur > 0), (n > 0 and cur < n - 1)
+
     def nav_remove_selected(self):
         """删除列表里选中的那一张图片。"""
         if not self.items:
