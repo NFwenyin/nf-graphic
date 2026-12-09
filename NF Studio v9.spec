@@ -21,6 +21,9 @@ a = Analysis(
     hiddenimports=[
         # 界面
         'PySide6.QtCore', 'PySide6.QtGui', 'PySide6.QtWidgets',
+        # 版本号 + 自动更新：main.py 里是函数内 import，静态分析抓不到，
+        # 必须显式列出，否则打包后 import 失败、版本号回退成兜底的 9.0.0
+        'updater',
         # 引擎（以数据文件形式随包，需显式列出其依赖）
         'tkinter', 'tkinter.filedialog', 'tkinter.messagebox', 'tkinter.ttk',
         'tkinter.constants', 'tkinter.font', 'tkinter.colorchooser',

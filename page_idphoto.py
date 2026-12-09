@@ -148,12 +148,12 @@ class IdPhotoPage(DocToolPage):
         self.add_card(self._card_tone())
         self._card_analyze = self.add_card(self._card_analyze())
         # 右下角「导出全部成品」已取消：统一走右上角全局「导出文件」（调 export()）。
-        # 自上而下：导入图片 → 清除全部 → 刷新 → 单张抠图；「开始处理」固定在最底部
+        # 自上而下：导入图片 → 清除全部 → 刷新 → 选中抠图；「开始处理」固定在最底部
         self.add_footer("请先导入照片", "开始处理", self.process, icon="play",
                         stack=[("导入图片", self.pick, True),
                                ("清除全部", self.clear, False),
                                ("刷新", self.refresh_thumbs, False),
-                               ("单张抠图", self.process_one, False)])
+                               ("选中抠图", self.process_one, False)])
         self.btn_imp = self._stack_btns[0]
         self.btn_clr = self._stack_btns[1]
         self.btn_refresh = self._stack_btns[2]
@@ -794,7 +794,7 @@ class IdPhotoPage(DocToolPage):
     def process(self, auto: bool = False, only_index: int = None):
         """auto=True：参数改动后自动重算（不弹窗、不打断操作）。
 
-        only_index=N：只处理第 N 张（「单张抠图」用），其余保持原样。
+        only_index=N：只处理第 N 张（「选中抠图」用），其余保持原样。
         """
         if not self.items:
             if auto:

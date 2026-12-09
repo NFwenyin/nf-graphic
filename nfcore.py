@@ -758,6 +758,23 @@ def btn_row(*buttons, label: str = "", spacing: int = 6) -> Row:
     return Row(label, box)
 
 
+def btn_row_full(*buttons, spacing: int = 8) -> QWidget:
+    """铺满卡片整行的按钮组（不留左侧标签占位）。
+
+    与 btn_row 的区别：btn_row 返回 Row（左侧 66px 空标签），
+    放进卡片后按钮只占右边一截；这个工具直接返回纯容器，按钮均分整行宽度。
+    """
+    box = QWidget()
+    box.setStyleSheet("background:transparent;")
+    h = QHBoxLayout(box)
+    h.setContentsMargins(0, 0, 0, 0)
+    h.setSpacing(spacing)
+    for b in buttons:
+        b.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        h.addWidget(b, 1)
+    return box
+
+
 class Hint(QLabel):
     def __init__(self, text: str, parent=None, align: str = "left"):
         super().__init__(text, parent)
@@ -2245,8 +2262,9 @@ class TwoUpCanvas(QWidget):
 
     def mousePressEvent(self, e):
         if e.button() == Qt.MouseButton.LeftButton:
-            # 左联空着时，点它就是导入图片（右联空态不响应）
-            if self._left_empty() and self._left_area().contains(e.position()):
+            # 左联（原图窗口）任何时候单击都是导入图片 —— 不再要求它为空。
+            # 记下按下点，松开时若没移动超过 4px 才算单击，那 4px 以上算拖动平移。
+            if self._left_area().contains(e.position()):
                 self._press_empty = e.position()
                 e.accept()
                 return
@@ -2256,7 +2274,7 @@ class TwoUpCanvas(QWidget):
             e.accept()
 
     def mouseMoveEvent(self, e):
-        if self._press is None and self._left_empty():
+        if self._press is None:
             on = self._left_area().contains(e.position())
             cur = (Qt.CursorShape.PointingHandCursor if on
                    else Qt.CursorShape.ArrowCursor)
@@ -2287,7 +2305,7 @@ class TwoUpCanvas(QWidget):
             moved = e.position() - self._press_empty
             was_click = abs(moved.x()) < 4 and abs(moved.y()) < 4
             self._press_empty = None
-            if was_click and self._left_empty():
+            if was_click:
                 self.import_requested.emit()
             e.accept()
             return

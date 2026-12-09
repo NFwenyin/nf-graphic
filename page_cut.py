@@ -23,7 +23,6 @@ from nfcore import (
     T, Section as Card, CheckRow, ComboField, FlatButton, Hint, NumField, Row, TextField,
     TwoUpCanvas, btn_row, engine, f, pil_to_pix,
 )
-from page_id import ThumbGrid
 from page_pdf import DocToolPage
 
 # 首项「原图大小」：导入后就按原图像素输出，不改尺寸（默认项）
@@ -57,21 +56,9 @@ class CutPage(DocToolPage):
 
         self.setAcceptDrops(True)
 
-        # 左侧：上方缩略图墙（点击切换当前图），下方双联画布（原图 / 抠图结果）。
-        # 之前只有画布，导入后没法点着切换，只能靠右栏列表，交互不到位。
-        # 格子按 104 绘制，但 cell 自身含文件名行约 196px 高，
-        # 高度上限设太小会把格子挤没（表现为缩略图墙一片空白）。
-        self.grid = ThumbGrid((104, 104), reorderable=False, cols=6)
-        self.grid.setFixedHeight(218)   # 容纳 cell(196) + 上下内边距
-        self.grid.setSizePolicy(QSizePolicy.Policy.Expanding,
-                                QSizePolicy.Policy.Fixed)
-        self.grid.setVisible(False)
-        self.grid.setToolTip("单击切换当前图片；DELETE 删除")
-        self.grid.picked.connect(self._on_grid_pick)
-        self.grid.import_requested.connect(self.pick)
-        self.grid.delete_requested.connect(self._on_grid_delete)
-        self._lv.addWidget(self.grid)
-
+        # 左侧只有双联画布（原图 / 抠图结果）；批量图片在右栏「文件」列表里切换，
+        # 选中后按 DELETE 删除 —— 不加缩略图墙（用户明确要求恢复原设计）。
+        self.grid = None
         self.canvas = TwoUpCanvas("原图", "抠图结果")
         self.canvas.files_dropped.connect(self._on_drop)
         # 左侧原图窗口空着时，点一下就是选图导入
@@ -80,10 +67,30 @@ class CutPage(DocToolPage):
 
         self.add_card(self._card_source())
         self.add_card(self._card_params())
+        # 检查器底部：删除选中 + 清除全部（基类统一实现）
+        self.show_nav_bar(with_paging=False)
         if self.use_presets:
             self.add_card(self._card_size())
 
     # ------------------------------------------------------------ 卡片
+    def nav_remove_selected(self):
+        """删除列表里选中的那一张图片。"""
+        if not self.items:
+            QMessageBox.information(self, "提示", "还没有导入图片。")
+            return
+        cur = self.sel
+        if not (0 <= cur < len(self.items)):
+            QMessageBox.information(self, "提示", "请先在右侧列表里选中一张。")
+            return
+        del self.items[cur]
+        self.sel = min(cur, len(self.items) - 1) if self.items else -1
+        if self.items:
+            self._refresh_list()
+            self._select(self.sel)
+        else:
+            self.clear()
+        self._sync_nav_buttons()
+
     def _card_source(self) -> Card:
         card = Card("文件")
         self.path_field = TextField("尚未导入图片", align="left")
@@ -247,7 +254,7 @@ class CutPage(DocToolPage):
         self.files_list.blockSignals(False)
         self.files_list.setVisible(len(self.items) > 0)
         self.path_field.setText(self._summary_text())
-        self._fill_grid()      # 缩略图墙与列表同源，一起刷新
+
 
     def _summary_text(self) -> str:
         if not self.items:
@@ -266,8 +273,6 @@ class CutPage(DocToolPage):
             self.files_list.blockSignals(True)
             self.files_list.setCurrentRow(row)
             self.files_list.blockSignals(False)
-        if self.grid is not None:
-            self.grid.set_selected(row)
         it = self.items[row]
         self._apply_to_ui(it)
         if rerender:
@@ -278,52 +283,6 @@ class CutPage(DocToolPage):
             self._select(row)
 
     # ------------------------------------------------------------ 缩略图墙
-    def _fill_grid(self):
-        """重建左侧缩略图墙：优先显示抠图结果，没有则显示原图。"""
-        if self.grid is None:
-            return
-        if not self.items:
-            self.grid.setVisible(False)
-            self.grid.set_items([])
-            return
-        self.grid.setVisible(True)
-        entries = []
-        for it in self.items:
-            img = it.get("out") or it.get("src")
-            entries.append((self._thumb(img, (104, 104)), it["name"], it.get("note") or ""))
-        self.grid.set_items(entries)
-        self.grid.set_selected(self.sel)
-
-    @staticmethod
-    def _thumb(img, size=(104, 104)):
-        if img is None:
-            return None
-        try:
-            im = img.convert("RGB")
-        except Exception:
-            im = img
-        w, h = im.size
-        k = min(size[0] / float(w), size[1] / float(h))
-        show = im.resize((max(1, int(w * k)), max(1, int(h * k))), Image.LANCZOS)
-        return pil_to_pix(show)
-
-    def _on_grid_pick(self, i: int):
-        if 0 <= i < len(self.items):
-            self._select(i)
-
-    def _on_grid_delete(self, i: int):
-        if not (0 <= i < len(self.items)):
-            return
-        try:
-            self.items.pop(i)
-        except Exception:
-            return
-        self._fill_grid()
-        if self.items:
-            self._select(min(i, len(self.items) - 1))
-        else:
-            self.clear()
-
     # ------------------------------------------------------------ 导入
     def _on_drop(self, paths):
         imgs = [p for p in paths if p.lower().rsplit(".", 1)[-1] in IMG_EXTS]
@@ -394,7 +353,6 @@ class CutPage(DocToolPage):
             self.files_list.setVisible(False)
             self.files_list.blockSignals(False)
         self.canvas.set_images(None, None)
-        self._fill_grid()
         self.info.setText("导入后按默认参数自动抠图；点列表切换，改参数只影响选中那张。")
         self._push_status()
 

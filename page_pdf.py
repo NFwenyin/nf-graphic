@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
 
 from nfcore import (
     T, CanvasView, Section as Card, FlatButton, Hint, IconButton, NavStrip, NumField, Row,
-    Segment, StatusHint, TextField, btn_row, c, draw_icon, engine, f, pil_to_pix, style_box,
+    Segment, StatusHint, TextField, btn_row, btn_row_full, c, draw_icon, engine, f, pil_to_pix, style_box,
 )
 
 A4W, A4H = 595.276, 841.89
@@ -75,28 +75,99 @@ class DocToolPage(QWidget):
         self.iv.addStretch(1)
         sc.setWidget(self.inner)
         v.addWidget(sc, 1)
+        # 底部条钉在检查器最下方（不随参数卡片滚动）：
+        #   删除选中 → 清除全部 →（有翻页的页再加）上一页 / 下一页
+        # 默认隐藏，由各页按需 opt-in。
+        self._nav_bar_host = v
+        self.nav_bar = self._make_nav_bar()
+        self.nav_bar.setVisible(False)
+        v.addWidget(self.nav_bar)
         root.addWidget(wrap)
         self._scroll = sc
+
+    def show_nav_bar(self, with_paging: bool = False):
+        """打开底部操作条。
+
+        with_paging=True 时同时显示上一页 / 下一页（骑马钉、PDF 拆分）；
+        否则只有「删除选中」「清除全部」（红章 / 蓝章 / 二维码抠图）。
+        """
+        if getattr(self, "nav_bar", None) is None:
+            return
+        self.nav_bar.setVisible(True)
+        if getattr(self, "nav_page_box", None) is not None:
+            self.nav_page_box.setVisible(bool(with_paging))
 
     def add_card(self, card):
         self.iv.insertWidget(self.iv.count() - 1, card)
         return card
 
-    # ---- 翻页卡（骑马钉 / PDF 拆分共用）
-    def _card_nav(self):
-        """右下角翻页卡：上一页 / 下一页两个黑色按钮，按列表顺序切换 PDF。
+    # ---- 翻页条（骑马钉 / PDF 拆分共用）
+    def _make_nav_bar(self):
+        """检查器最底部的操作条：删除选中 / 清除全部 / 上一页 / 下一页。
 
-        子类只需提供 self.items 与 self.sel，并实现 _nav_step(delta)。
+        每行铺满整行宽度；翻页放最底下，鼠标好点。
         """
-        card = Card("翻页")
-        b_prev = FlatButton("上一页", primary=True, icon="chevron_left")
+        box = QWidget()
+        style_box(box, "background:%s;border-top:1px solid %s;"
+                       % (T.SURFACE, T.BORDER))
+        v = QVBoxLayout(box)
+        v.setContentsMargins(12, 11, 22, 11)
+        v.setSpacing(8)
+        # ① 删除选中
+        self.nav_del_btn = FlatButton("删除选中", primary=True,
+                                      icon="chevron_right", height=34)
+        self.nav_del_btn.clicked.connect(self.nav_remove_selected)
+        v.addWidget(btn_row_full(self.nav_del_btn))
+        # ② 清除全部
+        self.nav_clear_btn = FlatButton("清除全部", primary=True, height=34)
+        self.nav_clear_btn.clicked.connect(self.clear)
+        v.addWidget(btn_row_full(self.nav_clear_btn))
+        # ③ 翻页（有翻页需求的页才显示）
+        self.nav_page_box = QWidget()
+        self.nav_page_box.setStyleSheet("background:transparent;")
+        ph = QHBoxLayout(self.nav_page_box)
+        ph.setContentsMargins(0, 0, 0, 0)
+        ph.setSpacing(8)
+        b_prev = FlatButton("上一页", primary=True, icon="chevron_left", height=34)
         b_prev.clicked.connect(lambda: self._nav_step(-1))
-        b_next = FlatButton("下一页", primary=True, icon="chevron_right")
+        b_next = FlatButton("下一页", primary=True, icon="chevron_right", height=34)
         b_next.clicked.connect(lambda: self._nav_step(1))
-        card.add(btn_row(b_prev, b_next))
+        ph.addWidget(b_prev, 1)
+        ph.addWidget(b_next, 1)
+        self.nav_page_box.setVisible(False)
+        v.addWidget(self.nav_page_box)
         self.nav_card_prev = b_prev
         self.nav_card_next = b_next
-        return card
+        self.nav_bar = box
+        return box
+
+    def nav_remove_selected(self):
+        """删除列表中当前选中的那一项。子类可覆盖。"""
+        items = getattr(self, "items", None) or []
+        if not items:
+            QMessageBox.information(self, "提示", "还没有导入文件。")
+            return
+        cur = getattr(self, "sel", -1)
+        if not (0 <= cur < len(items)):
+            QMessageBox.information(self, "提示", "请先在列表里选中一项。")
+            return
+        it = items[cur]
+        # 骑马钉的 booklet 对象要先关掉，否则文件句柄不释放
+        if it.get("booklet") is not None:
+            try:
+                it["booklet"].close()
+            except Exception:
+                pass
+        del items[cur]
+        if getattr(self, "idx", 0) >= len(items):
+            self.idx = max(0, len(items) - 1)
+        self.sel = min(cur, len(items) - 1) if items else -1
+        self._refresh_list() if hasattr(self, "_refresh_list") else None
+        if items:
+            self._select(self.sel, True)
+        else:
+            self.clear()
+        self._sync_nav_buttons()
 
     def _nav_step(self, delta: int):
         """按顺序切到上一个 / 下一个 PDF（到头不循环，按钮自动置灰）。"""
@@ -381,8 +452,8 @@ class SaddlePage(DocToolPage):
         self._card_source_widget = src
         self.add_card(self._card_setup())
         # 底部「导出选中文件」已移除：导出统一走顶栏全局「导出文件」。
-        # 这里改放翻页卡，用于在多个 PDF 之间上下切换预览。
-        self.add_card(self._card_nav())
+        # 翻页条由基类钉在检查器底部，这里打开它。
+        self.show_nav_bar(with_paging=True)
 
     def _card_source(self) -> Card:
         card = Card("源文件")
@@ -1052,8 +1123,8 @@ class SplitPage(DocToolPage):
         src.body.setAlignment(Qt.AlignmentFlag.AlignTop)
         self._card_split_widget = src
         # 底部「导出选中文件」已移除：导出统一走顶栏全局「导出文件」。
-        # 这里改放翻页卡，按顺序在多个 PDF 之间切换预览。
-        self.add_card(self._card_nav())
+        # 翻页条由基类钉在检查器底部，这里打开它。
+        self.show_nav_bar(with_paging=True)
 
     def _card_split(self) -> Card:
         """源文件 + 拆分设置合成一张卡。"""

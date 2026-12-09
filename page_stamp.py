@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
 )
 
 from nfcore import (
-    T, CheckRow, ComboField, FlatButton, Hint, IconButton, NumField,
+    T, CheckRow, ComboField, FlatButton, Hint, IconButton, NumField, btn_row_full,
     Row, ScrollBar, Section, Segment, TextField, c, draw_icon, engine, f,
     icon_pix, pil_to_pix, style_box, btn_row, SlotField, SliderField,
 )
@@ -1133,7 +1133,8 @@ class StampPage(QWidget):
         b_prev.clicked.connect(self.prev_page)
         b_next = FlatButton("下一页", primary=True, icon="chevron_right")
         b_next.clicked.connect(self.next_page)
-        card.add(btn_row(b_prev, b_next))
+        # 用 btn_row_full：铺满整行，不留左侧 66px 标签占位
+        card.add(btn_row_full(b_prev, b_next))
         self.nav_card_prev = b_prev
         self.nav_card_next = b_next
         return card
