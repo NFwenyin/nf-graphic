@@ -662,12 +662,19 @@ class Section(QFrame):
         self.title_label.setFont(f(13, 600))
         self.title_label.setStyleSheet("color:%s;background:transparent;" % T.TEXT)
         self.title_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        # 标题可压缩：窄宽度下省略号，别把整栏 minimumSizeHint 顶宽（会产生横向滚动条）
+        self.title_label.setSizePolicy(QSizePolicy.Policy.Ignored,
+                                       QSizePolicy.Policy.Preferred)
+        self.title_label.setMinimumWidth(0)
         h.addWidget(self.title_label)
         h.addStretch(1)
         self.summary_label = QLabel(summary)
         self.summary_label.setFont(f(11))
         self.summary_label.setStyleSheet("color:%s;background:transparent;" % T.TEXT_HINT)
-        self.summary_label.setMinimumWidth(64)
+        self.summary_label.setMinimumWidth(0)
+        self.summary_label.setMaximumWidth(96)
+        self.summary_label.setSizePolicy(QSizePolicy.Policy.Ignored,
+                                         QSizePolicy.Policy.Preferred)
         self.summary_label.setAlignment(
             Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter)
         self.summary_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
@@ -758,11 +765,15 @@ def btn_row(*buttons, label: str = "", spacing: int = 6) -> Row:
     return Row(label, box)
 
 
-def btn_row_full(*buttons, spacing: int = 8) -> QWidget:
-    """铺满卡片整行的按钮组（不留左侧标签占位）。
+def btn_row_full(*buttons, spacing: int = 8, equal: bool = True) -> QWidget:
+    """铺满卡片整行宽度的按钮组（不留左侧标签占位）。
 
-    与 btn_row 的区别：btn_row 返回 Row（左侧 66px 空标签），
-    放进卡片后按钮只占右边一截；这个工具直接返回纯容器，按钮均分整行宽度。
+    与 btn_row 的区别：btn_row 返回 Row（左侧 66px 空标签），放进卡片后
+    按钮只占右边一截；这个工具返回纯容器，按钮均分整行宽度。
+
+    equal=True（默认）时强制等宽：先清掉各按钮的最小宽度约束再平均分配。
+    FlatButton 构造时会 setMinimumWidth(字宽 + 图标余量)，两个字数不同的
+    按钮最小宽度不等，stretch 无法把它们拉成一样宽（表现为「没均分满行」）。
     """
     box = QWidget()
     box.setStyleSheet("background:transparent;")
@@ -771,6 +782,10 @@ def btn_row_full(*buttons, spacing: int = 8) -> QWidget:
     h.setSpacing(spacing)
     for b in buttons:
         b.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        if equal:
+            # 解除最小/最大宽度限制，交给 stretch 均分
+            b.setMinimumWidth(0)
+            b.setMaximumWidth(16777215)
         h.addWidget(b, 1)
     return box
 
@@ -781,6 +796,9 @@ class Hint(QLabel):
         self.setFont(f(11))
         self.setStyleSheet("color:%s;background:transparent;" % T.TEXT_HINT)
         self.setWordWrap(True)
+        # 卡片内空间紧张时 QVBoxLayout 会把 Hint 压到 11px（文字只剩半行）。
+        # 给它一个最小高度下限，宁可让上层列表矮一点，也不让说明文字被裁掉。
+        self.setMinimumHeight(QFontMetrics(self.font()).height() + 2)
         # align="center"：副标题式注释，居中在对应控件下方
         # align="right"：靠右贴边（如印章规格卡底部说明）
         if align == "center":

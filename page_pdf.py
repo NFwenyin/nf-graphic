@@ -60,6 +60,10 @@ class DocToolPage(QWidget):
         sc.setWidgetResizable(True)
         sc.setFrameShape(QFrame.Shape.NoFrame)
         sc.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        # 禁止水平滚动：检查器宽度是固定的（T.INSPECT_W），内容一律按宽度自适应。
+        # 之前 inner 因某张卡的 minimumSizeHint 被撑到 402 > 视口 384，
+        # 底部就会多出一条横向滚动条。
+        sc.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         sc.setStyleSheet(
             "QScrollArea{background:#F2F5F8;border:none;}"
             "QScrollBar:vertical{background:#EEF1F5;width:10px;margin:0;border-radius:5px;}"
@@ -114,26 +118,23 @@ class DocToolPage(QWidget):
         v.setContentsMargins(12, 11, 22, 11)
         v.setSpacing(8)
         # ① 删除选中
-        self.nav_del_btn = FlatButton("删除选中", primary=True,
-                                      icon="chevron_right", height=34)
+        # 不配图标：FlatButton 的图标永远画在文字左侧，chevron 带方向性，
+        # 会出现「删除选中左边多个 >」「两个翻页箭头一左一右」的错乱。
+        self.nav_del_btn = FlatButton("删除选中", primary=True, height=34)
         self.nav_del_btn.clicked.connect(self.nav_remove_selected)
         v.addWidget(btn_row_full(self.nav_del_btn))
         # ② 清除全部
         self.nav_clear_btn = FlatButton("清除全部", primary=True, height=34)
         self.nav_clear_btn.clicked.connect(self.clear)
         v.addWidget(btn_row_full(self.nav_clear_btn))
-        # ③ 翻页（有翻页需求的页才显示）
-        self.nav_page_box = QWidget()
-        self.nav_page_box.setStyleSheet("background:transparent;")
-        ph = QHBoxLayout(self.nav_page_box)
-        ph.setContentsMargins(0, 0, 0, 0)
-        ph.setSpacing(8)
-        b_prev = FlatButton("上一页", primary=True, icon="chevron_left", height=34)
+        # ③ 翻页（有翻页需求的页才显示）—— 必须走 btn_row_full，
+        # 直接 addWidget(b, 1) 的话 FlatButton 的 minimumWidth(58) 会把它卡住，
+        # 两个按钮只占中间一小段，看起来「没均分满行」。
+        b_prev = FlatButton("上一页", primary=True, height=34)
         b_prev.clicked.connect(lambda: self._nav_step(-1))
-        b_next = FlatButton("下一页", primary=True, icon="chevron_right", height=34)
+        b_next = FlatButton("下一页", primary=True, height=34)
         b_next.clicked.connect(lambda: self._nav_step(1))
-        ph.addWidget(b_prev, 1)
-        ph.addWidget(b_next, 1)
+        self.nav_page_box = btn_row_full(b_prev, b_next)
         self.nav_page_box.setVisible(False)
         v.addWidget(self.nav_page_box)
         self.nav_card_prev = b_prev
