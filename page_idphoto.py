@@ -148,14 +148,16 @@ class IdPhotoPage(DocToolPage):
         self.add_card(self._card_tone())
         self._card_analyze = self.add_card(self._card_analyze())
         # 右下角「导出全部成品」已取消：统一走右上角全局「导出文件」（调 export()）。
-        # 导入图片 / 清除全部 竖排在「开始处理」上方，三个按钮都占满整行。
+        # 自上而下：导入图片 → 清除全部 → 刷新 → 单张抠图；「开始处理」固定在最底部
         self.add_footer("请先导入照片", "开始处理", self.process, icon="play",
-                        stack=[("清除全部", self.clear, False),
+                        stack=[("导入图片", self.pick, True),
+                               ("清除全部", self.clear, False),
                                ("刷新", self.refresh_thumbs, False),
-                               ("导入图片", self.pick, True)])
-        self.btn_clr = self._stack_btns[0]
-        self.btn_refresh = self._stack_btns[1]
-        self.btn_imp = self._stack_btns[2]
+                               ("单张抠图", self.process_one, False)])
+        self.btn_imp = self._stack_btns[0]
+        self.btn_clr = self._stack_btns[1]
+        self.btn_refresh = self._stack_btns[2]
+        self.btn_one = self._stack_btns[3]
         # 顶栏 DPI / 颜色模式 / 导出目录一变，本页底部信息栏立刻跟着刷新
         try:
             self.state.changed.connect(self._on_global_changed)
@@ -277,7 +279,7 @@ class IdPhotoPage(DocToolPage):
         """肤色校准（两行）：启用挂右上；基准+分区匹配一行。"""
         card = Card("肤色校准")
         # 「启用」挪到标题右边、贴右边缘
-        self.chk_tone = CheckRow("启用", False)
+        self.chk_tone = CheckRow("启用（需↓刷新）", False)
         self.chk_tone.toggled.connect(self._on_tone)
         card.add_header(self.chk_tone)
 
@@ -299,6 +301,10 @@ class IdPhotoPage(DocToolPage):
         r.addWidget(self.btn_analyze)
         r.addWidget(self.chk_band)
         card.add(_row_widget(r))
+        # 卡片内状态行：启用后立刻在这里显示"对齐了几张、偏差多少"，
+        # 不用去底部状态栏找——之前反馈"启用后没反应"就是因为反馈只看得到底部那行。
+        self.tone_hint = Hint("勾选「启用」后按基准统一整批肤色。")
+        card.add(self.tone_hint)
         return card
 
     def _card_analyze(self) -> Card:
@@ -326,7 +332,7 @@ class IdPhotoPage(DocToolPage):
         """批量排版（三行，每行都吃满整行不留空）：
         拼版+版面 / 自定义宽×高 / 行+列+间隔+角线。"""
         card = Card("批量排版")
-        self.chk_sheet = CheckRow("启用", False)
+        self.chk_sheet = CheckRow("启用（需↓刷新）", False)
         self.chk_sheet.toggled.connect(self._on_sheet_opt)
         card.add_header(self.chk_sheet)
 
@@ -603,15 +609,17 @@ class IdPhotoPage(DocToolPage):
         except Exception:
             gap = 0.2
         mr, mc = eng._idp_fit_count(mm, pm, gap)
-        rq = int(self.rows_field.value(0) or mr)
-        cq = int(self.cols_field.value(0) or mc)
-        r = int(max(1, min(rq, mr)))
-        c = int(max(1, min(cq, mc)))
-        # 填了超出版面能放下的值：把框里的数夹回上限，避免「改了没反应」的困惑
-        if rq > mr:
-            self.rows_field.setText(str(mr))
-        if cq > mc:
-            self.cols_field.setText(str(mc))
+        rq = int(self.rows_field.value(0) or 0)
+        cq = int(self.cols_field.value(0) or 0)
+        r = int(max(1, min(rq or mr, mr)))
+        c = int(max(1, min(cq or mc, mc)))
+        # 把实际生效的行列回填到框里：
+        # 原来只"超上限时夹回"，框里是 0 就一直显示 0，用户以为没联动。
+        # 现在启用排版后立即显示真实行列数，改版面也会同步刷新。
+        if rq != r:
+            self.rows_field.setText(str(r))
+        if cq != c:
+            self.cols_field.setText(str(c))
         self._sheet_note = ("每版 %d 行 × %d 列 ＝ %d 张（该版面最多 %d 行 × %d 列）"
                             % (r, c, r * c, mr, mc))
         self._push_status()
@@ -639,7 +647,8 @@ class IdPhotoPage(DocToolPage):
     def reset_values(self):
         self.clear()
         self.size_combo.setCurrentIndex(1)
-        self.bg_combo.setCurrentIndex(1)
+        # 底色回「纯白」= bgs[0]；原来写的 1 是国标蓝，重置后还留着蓝底。
+        self.bg_combo.setCurrentIndex(0)
         self.hex_field.setText(hex_of(self.bgs[0][1]))
         self.chk_sheet.setChecked(False)
         self.sheet_mode.setCurrentIndex(0)
@@ -650,6 +659,9 @@ class IdPhotoPage(DocToolPage):
         self.chk_band.setChecked(False)
         self._sync_custom_enabled()
         self._update_sheet_info()
+        self._clear_analysis()          # 分析结果一并清掉
+        self._sync_empty_preview()      # 底色回白后重画空白底板
+        self._render()
 
     def on_show(self):
         # 进入本页：没成品时先把预览窗的底色纸张画出来（首次进入也生效）
@@ -742,6 +754,14 @@ class IdPhotoPage(DocToolPage):
         self.canvas.set_image(None)
         self.canvas.set_caption("")
         self.nav_label.setText("第 0 / 0 张")
+        # 清空的同时要把"残留状态"一起收掉，否则会出现：
+        #   图片没了，但肤色分析列表还挂着上一批数据、预览窗仍是旧底色板。
+        self._clear_analysis()
+        self._tone_note = ""
+        if hasattr(self, "tone_hint"):
+            self.tone_hint.setText("勾选「启用」后按基准统一整批肤色。")
+        self._sync_empty_preview()      # 无成品时按当前底色重画空白底板
+        self._render()
         self._sync_footer()
 
     def remove_one(self, i: int):
@@ -763,8 +783,19 @@ class IdPhotoPage(DocToolPage):
             self._render()
 
     # ------------------------------------------------------------ 处理
-    def process(self, auto: bool = False):
-        """auto=True：参数改动后自动重算（不弹窗、不打断操作）。"""
+    def process_one(self):
+        """只抠当前选中的那一张，不动其他张。"""
+        if not self.items:
+            QMessageBox.information(self, "提示", "请先导入照片。")
+            return
+        i = max(0, min(self.idx, len(self.items) - 1))
+        self.process(only_index=i)
+
+    def process(self, auto: bool = False, only_index: int = None):
+        """auto=True：参数改动后自动重算（不弹窗、不打断操作）。
+
+        only_index=N：只处理第 N 张（「单张抠图」用），其余保持原样。
+        """
         if not self.items:
             if auto:
                 return
@@ -774,15 +805,22 @@ class IdPhotoPage(DocToolPage):
         size_mm = self._size_mm()
         bg = self._bg_rgb()
         dpi = self._dpi_or()
-        n = len(self.items)
+        if only_index is not None:
+            if not (0 <= only_index < len(self.items)):
+                return
+            targets = [only_index]
+        else:
+            targets = list(range(len(self.items)))
+        n = len(targets)
         if not auto:
             self.status.start_progress(n, 0)
             QApplication.setOverrideCursor(QCursor(Qt.CursorShape.WaitCursor))
         ok, failed = 0, []
         try:
-            for i, it in enumerate(self.items):
-                self.info_update("正在处理 %d / %d …" % (i + 1, n))
-                self.status.set_progress(i, n)
+            for slot, i in enumerate(targets):
+                it = self.items[i]
+                self.info_update("正在处理 %d / %d …" % (slot + 1, n))
+                self.status.set_progress(slot, n)
                 QApplication.processEvents()
                 try:
                     if size_mm is None:   # 原图尺寸：构图比例跟随原图
@@ -809,7 +847,7 @@ class IdPhotoPage(DocToolPage):
                     ok += 1
                 else:
                     failed.append(it["name"])
-                self.status.set_progress(i + 1, n)
+                self.status.set_progress(slot + 1, n)
                 QApplication.processEvents()
         finally:
             if not auto:
@@ -818,6 +856,8 @@ class IdPhotoPage(DocToolPage):
         self._sheet_pages = []
         if ok and self.chk_sheet.isChecked():
             self._build_sheets()
+        if only_index is not None:
+            self.idx = only_index
         self.idx = min(self.idx, max(0, len(self.items) - 1))
         # 出完成品：如果开着肤色校准，按新成品重新对齐一遍
         if self.chk_tone.isChecked():
@@ -856,15 +896,17 @@ class IdPhotoPage(DocToolPage):
         except Exception:
             gap = 0.2
         mr, mc = eng._idp_fit_count(mm, pm, gap)
-        rq = int(self.rows_field.value(0) or mr)
-        cq = int(self.cols_field.value(0) or mc)
-        r = int(max(1, min(rq, mr)))
-        c = int(max(1, min(cq, mc)))
-        # 填了超出版面能放下的值：把框里的数夹回上限，避免「改了没反应」的困惑
-        if rq > mr:
-            self.rows_field.setText(str(mr))
-        if cq > mc:
-            self.cols_field.setText(str(mc))
+        rq = int(self.rows_field.value(0) or 0)
+        cq = int(self.cols_field.value(0) or 0)
+        r = int(max(1, min(rq or mr, mr)))
+        c = int(max(1, min(cq or mc, mc)))
+        # 把实际生效的行列回填到框里：
+        # 原来只"超上限时夹回"，框里是 0 就一直显示 0，用户以为没联动。
+        # 现在启用排版后立即显示真实行列数，改版面也会同步刷新。
+        if rq != r:
+            self.rows_field.setText(str(r))
+        if cq != c:
+            self.cols_field.setText(str(c))
         marks = self.chk_marks.isChecked()
         dpi = self._dpi_or()
         outs = [it["out"] for it in self.items if it["out"] is not None]
@@ -1046,6 +1088,7 @@ class IdPhotoPage(DocToolPage):
         """开关/基准/分区变化：重算整批肤色并刷新预览。"""
         if not self.items:
             self._tone_note = "还没导入照片。"
+            self.tone_hint.setText("还没导入照片，先点「导入图片」。")
             self._push_status()
             return
         on = self.chk_tone.isChecked()
@@ -1053,6 +1096,7 @@ class IdPhotoPage(DocToolPage):
             it["tone"] = None
         if not on:
             self._tone_note = "肤色校准已关闭，成品保持原色。"
+            self.tone_hint.setText("未启用 · 成品保持原色。")
             self._push_status()
             self._render()
             return
@@ -1072,6 +1116,7 @@ class IdPhotoPage(DocToolPage):
         valid = [i for i, s in enumerate(stats) if s is not None]
         if not valid:
             self._tone_note = "肤色校准：还没有成品，先点「开始处理」。"
+            self.tone_hint.setText("已启用，但还没有成品 —— 点右下「开始处理」后自动校准。")
             self._push_status()
             self._render()
             return
@@ -1108,8 +1153,24 @@ class IdPhotoPage(DocToolPage):
             "肤色校准：已对齐 %d 张到「%s」· 肤色偏差 %.1f"
             % (done, os.path.basename(ref["name"]), max(0.0, dev_max))
             if done else "肤色校准：本批肤色已一致，无需调整。")
+        self.tone_hint.setText(
+            ("已启用 · 对齐 %d 张到「%s」· 偏差 %.1f"
+             % (done, os.path.basename(ref["name"])[:12], max(0.0, dev_max)))
+            if done else "已启用 · 本批肤色已一致，无需调整。")
+        # 校准结果要同步到缩略图：否则缩略图还是未校准的样子，看起来像"没反应"
+        self._fill_grid(force=True)
         self._render()
         self._push_status()
+
+    def _clear_analysis(self):
+        """清空「肤色分析」卡片：列表 + 结论文字都回到初始态。"""
+        try:
+            if hasattr(self, "ana_list") and self.ana_list is not None:
+                self.ana_list.clear()
+            if hasattr(self, "ana_head") and self.ana_head is not None:
+                self.ana_head.setText("点「肤色校准」里的「分析」，逐张列出 Y/Cb/Cr 与偏差。")
+        except Exception:
+            pass
 
     def analyze_skin(self):
         """批量肤色分析（照 v8 移植，改为卡片列表）：逐张给出 Y/Cb/Cr 与相对中位偏差。"""

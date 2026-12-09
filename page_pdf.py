@@ -82,6 +82,49 @@ class DocToolPage(QWidget):
         self.iv.insertWidget(self.iv.count() - 1, card)
         return card
 
+    # ---- 翻页卡（骑马钉 / PDF 拆分共用）
+    def _card_nav(self):
+        """右下角翻页卡：上一页 / 下一页两个黑色按钮，按列表顺序切换 PDF。
+
+        子类只需提供 self.items 与 self.sel，并实现 _nav_step(delta)。
+        """
+        card = Card("翻页")
+        b_prev = FlatButton("上一页", primary=True, icon="chevron_left")
+        b_prev.clicked.connect(lambda: self._nav_step(-1))
+        b_next = FlatButton("下一页", primary=True, icon="chevron_right")
+        b_next.clicked.connect(lambda: self._nav_step(1))
+        card.add(btn_row(b_prev, b_next))
+        self.nav_card_prev = b_prev
+        self.nav_card_next = b_next
+        return card
+
+    def _nav_step(self, delta: int):
+        """按顺序切到上一个 / 下一个 PDF（到头不循环，按钮自动置灰）。"""
+        items = getattr(self, "items", None) or []
+        if not items:
+            return
+        cur = getattr(self, "sel", -1)
+        if cur < 0:
+            cur = 0
+        target = max(0, min(cur + delta, len(items) - 1))
+        if target != cur:
+            # 两页的 _select 第二参数名不同（force_render / force），用位置参数最稳
+            self._select(target, True)
+        self._sync_nav_buttons()
+
+    def _sync_nav_buttons(self):
+        """没文件或到头时把对应按钮置灰，避免点了没反应。"""
+        items = getattr(self, "items", None) or []
+        n = len(items)
+        cur = getattr(self, "sel", -1)
+        for b, enabled in ((getattr(self, "nav_card_prev", None), n > 0 and cur > 0),
+                           (getattr(self, "nav_card_next", None), n > 0 and cur < n - 1)):
+            if b is not None:
+                try:
+                    b.set_enabled(bool(enabled))
+                except Exception:
+                    pass
+
     def _sync_card_stretch(self, card, has_items: bool):
         """有文件 -> 指定卡片伸展、列表吃满；没文件 -> 收缩、控件靠上。
 
@@ -337,10 +380,9 @@ class SaddlePage(DocToolPage):
         src.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
         self._card_source_widget = src
         self.add_card(self._card_setup())
-        # 页脚按钮只管「当前列表里选中的那一个文件」；
-        # 批量导出走右上角全局「导出文件」，由它调 export()。
-        self.add_footer("请先导入要拼版的 PDF", "导出选中文件", self.export_selected,
-                        inline=True)
+        # 底部「导出选中文件」已移除：导出统一走顶栏全局「导出文件」。
+        # 这里改放翻页卡，用于在多个 PDF 之间上下切换预览。
+        self.add_card(self._card_nav())
 
     def _card_source(self) -> Card:
         card = Card("源文件")
@@ -503,6 +545,7 @@ class SaddlePage(DocToolPage):
             self.files_list.blockSignals(False)
         if not same or force_render:
             self._render()
+        self._sync_nav_buttons()
 
     def _on_pick_row(self, row: int):
         if row >= 0:
@@ -1008,9 +1051,9 @@ class SplitPage(DocToolPage):
         src.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
         src.body.setAlignment(Qt.AlignmentFlag.AlignTop)
         self._card_split_widget = src
-        # 页脚按钮只管「当前列表里选中的那一个文件」；
-        # 批量导出走右上角全局「导出文件」，由它调 export()。
-        self.add_footer("请先导入要拆分的 PDF", "导出选中文件", self.export_selected)
+        # 底部「导出选中文件」已移除：导出统一走顶栏全局「导出文件」。
+        # 这里改放翻页卡，按顺序在多个 PDF 之间切换预览。
+        self.add_card(self._card_nav())
 
     def _card_split(self) -> Card:
         """源文件 + 拆分设置合成一张卡。"""
@@ -1185,6 +1228,7 @@ class SplitPage(DocToolPage):
         self.per_hint.setText("页拆分 · 正在改：%s" % os.path.basename(self.items[row]["path"]))
         if not same or force:
             self._refresh()
+        self._sync_nav_buttons()
 
     def _on_pick_row(self, row: int):
         if row >= 0:

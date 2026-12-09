@@ -17,8 +17,8 @@ from PySide6.QtWidgets import (
 )
 
 from nfcore import (
-    T, CheckRow, ComboField, FlatButton, Hint, IconButton, NavStrip, NumField,
-    Row, ScrollBar, Section, Segment, StatusHint, TextField, c, draw_icon, engine, f,
+    T, CheckRow, ComboField, FlatButton, Hint, IconButton, NumField,
+    Row, ScrollBar, Section, Segment, TextField, c, draw_icon, engine, f,
     icon_pix, pil_to_pix, style_box, btn_row, SlotField, SliderField,
 )
 
@@ -977,7 +977,7 @@ class StampPage(QWidget):
         # 预览窗口空态单击 → 选「待盖 PDF」
         self.canvas.import_requested.connect(self.pick_pdf)
         lv.addWidget(self.canvas, 1)
-        lv.addWidget(self._nav_strip())
+        # 翻页已移到预览窗右上角（见 _nav_group），此处不再占一条
         root.addWidget(left, 1)
 
         # ---------- 检查器
@@ -1017,44 +1017,47 @@ class StampPage(QWidget):
         hint.setStyleSheet("color:%s;" % T.TEXT_FAINT)
         h.addWidget(hint)
         h.addStretch(1)
+        # 翻页控件：原本在画布下方居中，现移到预览窗口右上角（toolbar 右端）
+        h.addWidget(self._nav_group())
         return w
 
     # ---------- 翻页条
-    def _nav_strip(self) -> QWidget:
-        w = NavStrip()
+    def _nav_group(self) -> QWidget:
+        """预览窗右上角的翻页组：首页 / 上一页 / 第 N 页 / 下一页 / 末页 / 跳至。"""
+        w = QWidget()
+        w.setStyleSheet("background:transparent;")
+        h = QHBoxLayout(w)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.setSpacing(2)
         for icon, tip, fn in (("first", "首页", self.first_page),
                               ("chevron_left", "上一页", self.prev_page)):
-            b = IconButton(icon, 26, tip)
+            b = IconButton(icon, 24, tip)
             b.clicked.connect(fn)
-            w.center(b)
+            h.addWidget(b)
         self.page_label = QLabel("第 0 / 0 页")
-        self.page_label.setFont(f(12))
+        self.page_label.setFont(f(11))
         self.page_label.setStyleSheet("color:%s;background:transparent;" % T.TEXT_2)
-        self.page_label.setMinimumWidth(96)
+        self.page_label.setMinimumWidth(78)
         self.page_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        w.center(self.page_label)
+        h.addWidget(self.page_label)
         for icon, tip, fn in (("chevron_right", "下一页", self.next_page),
                               ("last", "末页", self.last_page)):
-            b = IconButton(icon, 26, tip)
+            b = IconButton(icon, 24, tip)
             b.clicked.connect(fn)
-            w.center(b)
-        # 跳转：挂在组尾，组首补等宽占位，翻页按钮组仍在画布正中
-        jump = QWidget()
-        jump.setStyleSheet("background:transparent;")
-        jh = QHBoxLayout(jump)
-        jh.setContentsMargins(10, 0, 0, 0)
-        jh.setSpacing(6)
+            h.addWidget(b)
+        # 跳至：跟在末尾，控件窄，不抢宽度
         jl = QLabel("跳至")
         jl.setFont(f(11))
         jl.setStyleSheet("color:%s;background:transparent;" % T.TEXT_HINT)
-        jh.addWidget(jl)
+        h.addWidget(jl)
         self.jump_field = NumField("", "")
-        self.jump_field.setFixedWidth(52)
+        self.jump_field.setFixedWidth(46)
         self.jump_field.editingFinished.connect(self._on_jump)
-        jh.addWidget(self.jump_field)
-        w.center(jump)
-        w.balance(jump)
-        self.nav_hint = w.note
+        h.addWidget(self.jump_field)
+        # nav_hint 仍需存在（_sync_nav 会写它），这里用不可见占位承接
+        self.nav_hint = QLabel("")
+        self.nav_hint.hide()
+        h.addWidget(self.nav_hint)
         return w
 
     def _on_jump(self):
@@ -1114,12 +1117,26 @@ class StampPage(QWidget):
         iv.addWidget(self.sec_seal)
         iv.addWidget(self.sec_mode)
         iv.addWidget(self.sec_enh)
+        iv.addWidget(self._card_nav())
         iv.addStretch(1)
 
         sc.setWidget(inner)
         v.addWidget(sc, 1)
-        v.addWidget(self._footer_export())
+        # 底部那个「请导入印章图片 / 导出盖章 PDF」按钮已移除：
+        # 导出统一走顶栏全局「导出文件」，这里再放一个只会重复。
         return wrap
+
+    def _card_nav(self) -> Section:
+        """右下角翻页卡：上一页 / 下一页两个黑色按钮，与右上角翻页组同一套功能。"""
+        card = Section("翻页")
+        b_prev = FlatButton("上一页", primary=True, icon="chevron_left")
+        b_prev.clicked.connect(self.prev_page)
+        b_next = FlatButton("下一页", primary=True, icon="chevron_right")
+        b_next.clicked.connect(self.next_page)
+        card.add(btn_row(b_prev, b_next))
+        self.nav_card_prev = b_prev
+        self.nav_card_next = b_next
+        return card
 
     def _card_source(self) -> Section:
         card = Section("文件与签章", "未导入")
@@ -1306,34 +1323,9 @@ class StampPage(QWidget):
         box.add(row)
         return b
 
-    def _footer_export(self) -> QWidget:
-        """导出区钉在检查器底部，不随参数滚动。"""
-        w = QWidget()
-        style_box(w, "background:%s;border-top:1px solid %s;" % (T.SURFACE, T.BORDER))
-        v = QVBoxLayout(w)
-        # 上 11 + 按钮 34 + 下 11 = 56 = T.FOOT_H：与画布下方翻页条等高，分隔线才对平
-        # 右边距 22 = 滚动条 10 + 卡片 12，导出按钮右边缘才和参数卡对齐
-        v.setContentsMargins(12, 11, 22, 11)
-        v.setSpacing(0)
-        self._btn_action = "导出盖章 PDF"
-        self._btn_hint = "请先导入 PDF 与印章"
-        b = FlatButton(self._btn_hint, primary=True, height=34, fill=True)
-        b.clicked.connect(self.export)
-        b.set_enabled(False)
-        v.addWidget(b)
-        self.out_btn = b
-        self.out_hint = StatusHint(self.status, "")
-        return w
-
     def set_action_ready(self, ready: bool, note: str = None):
-        b = getattr(self, "out_btn", None)
-        if b is None:
-            return
-        b.setText(self._btn_action if ready else self._btn_hint)
-        b.set_icon("export" if ready else "")
-        b.set_enabled(bool(ready))
-        if note is not None and getattr(self, "out_hint", None) is not None:
-            self.out_hint.setText(note)
+        """底部导出按钮已取消（改走顶栏全局「导出文件」），保留空实现兼容旧调用。"""
+        return
 
     # ---------- 事件
     def dragEnterEvent(self, e):
