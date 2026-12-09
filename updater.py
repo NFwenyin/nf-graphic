@@ -19,7 +19,7 @@ import tempfile
 import time
 import zipfile
 
-APP_VERSION = "9.1.11"
+APP_VERSION = "9.1.12"
 
 GITHUB_OWNER = "NFwenyin"
 GITHUB_REPO = "nf-graphic"
@@ -456,11 +456,21 @@ def apply_patch(zip_path: str) -> bool:
 
 
 def run_installer(setup_exe: str) -> bool:
-    """全量安装：静默跑 Inno 安装器，并显式指定装回当前所在目录。
+    """全量安装：静默（无界面）跑 Inno 安装器，并显式指定装回当前所在目录。
 
     /DIR 是关键：不传的话万一注册表里 AppId 对不上，安装器会落到 DefaultDirName，
-    变成"新版装到新目录、旧目录还在"，用户就得维护两份。
+    变成「新版装到新目录、旧目录还在」，用户就得维护两份。
     显式传当前 exe 所在目录，保证永远是就地覆盖。
+
+    为什么用 ShellExecuteW 而不是 subprocess.Popen：
+      1) Inno 安装器要管理员权限。Popen + DETACHED_PROCESS 起进程时，
+         未提权的父进程这条链路上弹不出 UAC，安装器会静默失败退出
+         （实测：全量包下完了、用户点了「是」，结果什么都没发生，
+         安装目录版本号仍停在旧版，rollout.log 也没有新记录）。
+         ShellExecuteW 走 Shell 提权通道，能正常弹 UAC。
+      2) Popen 列表传参时，'/DIR="C:\\a b"' 的引号会被当成值的一部分，
+         Inno 收到带引号的路径，目录判断失败。
+         ShellExecuteW 的 lpParameters 是整条命令行，按 Windows 规则正确解析引号。
     """
     if not setup_exe or not os.path.isfile(setup_exe):
         log("installer missing: %r" % (setup_exe,))
@@ -469,12 +479,55 @@ def run_installer(setup_exe: str) -> bool:
         # 下到的是 zip 之类的包：不能当安装器跑（v9 暂未实现 zip 全量覆盖）
         log("installer is not an exe: %s" % setup_exe)
         return False
-    args = [setup_exe, "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART"]
+
+    # 不再用 /SILENT：静默模式下用户看不到任何进度，UAC 一被拒绝就
+    # 表现为「点了是，什么都没发生」。改为显示 Inno 的进度界面，
+    # 让用户能确认安装真的在跑；/SUPPRESSMSGBOXES 保留，避免多余弹窗。
+    params = "/SUPPRESSMSGBOXES /NORESTART"
     here = app_dir()
     if here and os.path.isdir(here):
-        args.append('/DIR="%s"' % here)
-    log("run installer -> %s" % " ".join(args))
-    return run_detached(args)
+        params += ' /DIR="%s"' % here
+    log("run installer -> %s %s" % (setup_exe, params))
+
+    import ctypes
+    # ShellExecuteW 返回值：> 32 成功；5 = 拒绝访问（UAC 被拒或策略禁止）
+    SE_ERR_ACCESSDENIED = 5
+    SW_SHOWNORMAL = 1
+
+    r = ctypes.windll.shell32.ShellExecuteW(
+        None, "runas", setup_exe, params, here or None, SW_SHOWNORMAL)
+    r = int(r or 0)
+    log("ShellExecute runas -> %s" % r)
+    if r > 32:
+        log("installer launched (visible, runas)")
+        return True
+
+    if r == SE_ERR_ACCESSDENIED or r <= 5:
+        # 提权被拒：绝大多数是用户在 UAC 上点了「否」，或安全策略禁了提权。
+        # 这条路径必须让用户明确知道原因，而不是静默什么都不做。
+        log("runas denied (code=%s), user may have rejected UAC" % r)
+        return False
+
+    # 其他错误：退回 ShellExecute 的 open 动词（不需要提权，
+    # 由安装器自己的 manifest 去申请 UAC）
+    try:
+        r2 = int(ctypes.windll.shell32.ShellExecuteW(
+            None, "open", setup_exe, params, here or None, SW_SHOWNORMAL) or 0)
+        log("ShellExecute open -> %s" % r2)
+        if r2 > 32:
+            return True
+    except Exception as e:
+        log("open failed: %s" % e)
+
+    # 最后兜底：普通启动
+    try:
+        argv = [setup_exe, "/SUPPRESSMSGBOXES", "/NORESTART"]
+        if here and os.path.isdir(here):
+            argv.append("/DIR=" + here)
+        return run_detached(argv, cwd=here)
+    except Exception as e2:
+        log("fallback failed: %s" % e2)
+        return False
 
 
 # ---------------------------------------------------------------- 对外主流程
@@ -601,5 +654,10 @@ def fetch_and_apply(info, on_progress=None):
     if not verify_mz(dest):
         return False, "安装包无效，已丢弃"
     if not run_installer(dest):
-        return False, "无法启动安装程序"
+        return False, ("无法启动安装程序。\n\n"
+                       "常见原因：\n"
+                       "1) 系统弹出的「用户账户控制(UAC)」窗口被点了「否」；\n"
+                       "2) 安全软件拦截了安装程序。\n\n"
+                       "可手动完成升级：安装包已下载到\n%s\n"
+                       "双击它并选择「是」即可。" % dest)
     return True, "安装程序已启动，请稍候"
