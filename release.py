@@ -28,7 +28,7 @@ import zipfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
-PKG_DIR = r"E:\NF Graphic\preview_9.1.41"          # 已打包好的 onedir 交付目录（9.1.41 修复版）
+PKG_DIR = r"E:\NF Graphic\preview_9.1.42"          # 已打包好的 onedir 交付目录（9.1.42 修复版）
 OUT_DIR = os.path.join(HERE, "out_release")
 STATE = os.path.join(HERE, "release_state.json")   # 记录上一版指纹，用于判断能否增量
 TOKEN_FILE = r"E:\NF Graphic\.token"

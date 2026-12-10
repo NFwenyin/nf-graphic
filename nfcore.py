@@ -839,6 +839,28 @@ class ElideLabel(QLabel):
         self._apply()
 
 
+class InlineHint(ElideLabel):
+    """标题行里的灰色小字：单行、右对齐贴住右侧控件，超宽自动省略。
+
+    与 Hint 的区别：不折行（折行会撑破固定高度的标题行），长度不够时
+    用省略号收尾，完整文案放在 tooltip 里。
+    """
+
+    def __init__(self, text: str = "", parent=None):
+        super().__init__("", parent)
+        self.setFont(f(11))
+        self.setStyleSheet("color:%s;background:transparent;" % T.TEXT_HINT)
+        self.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        # Ignored：省略后的 sizeHint 不能反过来撑/缩布局，否则每轮布局都会
+        # 依据「上一次省略后的宽度」再缩一次，文字一路缩到只剩几个字。
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.setText(text)
+
+    def setText(self, t: str):
+        super().setText(t)
+        self.setToolTip(self.full_text())
+
+
 class StatusHint:
     """页脚提示语的代理：文案写到窗口底部状态栏，不再单独占一行。
 

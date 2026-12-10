@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (
 
 from nfcore import (
     T, CanvasView, Section as Card, CheckRow, ComboField, FlatButton, Hint,
-    NumField, SwatchRow, engine, f, pil_to_pix, style_box,
+    InlineHint, NumField, SwatchRow, engine, f, pil_to_pix, style_box,
 )
 from page_id import ThumbGrid
 from page_pdf import DocToolPage
@@ -276,12 +276,24 @@ class IdPhotoPage(DocToolPage):
         return card
 
     def _card_tone(self) -> Card:
-        """肤色校准（两行）：启用挂右上；基准+分区匹配一行。"""
+        """肤色校准（两行）：状态灰字 + 启用同一行；基准+分析+分区匹配一行。"""
         card = Card("肤色校准", show_head=False)
-        # 「启用」挪到标题右边、贴右边缘
+        # 状态灰字与「启用」同一行：灰字贴「启用」左侧、超宽省略（全文进 tooltip），
+        # 不再单独占「基准」下方一行，参数区少一行。
+        self.tone_hint = InlineHint("勾选「启用」后统一整批肤色")
         self.chk_tone = CheckRow("启用（需↓刷新）", False)
         self.chk_tone.toggled.connect(self._on_tone)
-        card.add_header(self.chk_tone)
+        head = QWidget()
+        head.setStyleSheet("background:transparent;")
+        head.setFixedHeight(T.CTRL_H)
+        hh = QHBoxLayout(head)
+        hh.setContentsMargins(0, 0, 0, 0)
+        hh.setSpacing(8)
+        hh.addWidget(self.tone_hint, 1)
+        hh.addWidget(self.chk_tone, 0)
+        # 直接插进正文首行：add_header 会再包一层 [弹簧 + 控件]，
+        # 弹簧会把剩余宽度全吃掉，灰字只能拿到 sizeHint 那点宽度。
+        card.body.insertWidget(0, head)
 
         self.tone_mode = ComboField(["全批中位（自动）", "以选中为基准"], 0)
         self.tone_mode.currentIndexChanged.connect(self._on_tone)
@@ -301,10 +313,6 @@ class IdPhotoPage(DocToolPage):
         r.addWidget(self.btn_analyze)
         r.addWidget(self.chk_band)
         card.add(_row_widget(r))
-        # 卡片内状态行：启用后立刻在这里显示"对齐了几张、偏差多少"，
-        # 不用去底部状态栏找——之前反馈"启用后没反应"就是因为反馈只看得到底部那行。
-        self.tone_hint = Hint("勾选「启用」后按基准统一整批肤色。")
-        card.add(self.tone_hint)
         return card
 
     def _card_analyze(self) -> Card:
@@ -760,7 +768,7 @@ class IdPhotoPage(DocToolPage):
         self._clear_analysis()
         self._tone_note = ""
         if hasattr(self, "tone_hint"):
-            self.tone_hint.setText("勾选「启用」后按基准统一整批肤色。")
+            self.tone_hint.setText("勾选「启用」后统一整批肤色")
         self._sync_empty_preview()      # 无成品时按当前底色重画空白底板
         self._render()
         self._sync_footer()
@@ -1089,7 +1097,7 @@ class IdPhotoPage(DocToolPage):
         """开关/基准/分区变化：重算整批肤色并刷新预览。"""
         if not self.items:
             self._tone_note = "还没导入照片。"
-            self.tone_hint.setText("还没导入照片，先点「导入图片」。")
+            self.tone_hint.setText("还没导入照片")
             self._push_status()
             return
         on = self.chk_tone.isChecked()
@@ -1097,7 +1105,7 @@ class IdPhotoPage(DocToolPage):
             it["tone"] = None
         if not on:
             self._tone_note = "肤色校准已关闭，成品保持原色。"
-            self.tone_hint.setText("未启用 · 成品保持原色。")
+            self.tone_hint.setText("未启用 · 保持原色")
             self._push_status()
             self._render()
             return
@@ -1117,7 +1125,7 @@ class IdPhotoPage(DocToolPage):
         valid = [i for i, s in enumerate(stats) if s is not None]
         if not valid:
             self._tone_note = "肤色校准：还没有成品，先点「开始处理」。"
-            self.tone_hint.setText("已启用，但还没有成品 —— 点右下「开始处理」后自动校准。")
+            self.tone_hint.setText("还没有成品，先「开始处理」")
             self._push_status()
             self._render()
             return
@@ -1155,9 +1163,9 @@ class IdPhotoPage(DocToolPage):
             % (done, os.path.basename(ref["name"]), max(0.0, dev_max))
             if done else "肤色校准：本批肤色已一致，无需调整。")
         self.tone_hint.setText(
-            ("已启用 · 对齐 %d 张到「%s」· 偏差 %.1f"
+            ("对齐 %d 张 · 偏差 %.1f"
              % (done, os.path.basename(ref["name"])[:12], max(0.0, dev_max)))
-            if done else "已启用 · 本批肤色已一致，无需调整。")
+            if done else "本批已一致，无需调整")
         # 校准结果要同步到缩略图：否则缩略图还是未校准的样子，看起来像"没反应"
         self._fill_grid(force=True)
         self._render()
