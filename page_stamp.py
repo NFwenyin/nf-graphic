@@ -8,7 +8,7 @@ import os
 
 import fitz
 import numpy as np
-from PIL import Image, ImageChops, ImageEnhance
+from PIL import Image, ImageEnhance
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QFontMetrics, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
@@ -325,48 +325,55 @@ class StampModel:
         return [max(0, min(255, int(round(255 * ((i / 255.0) ** gamma)))))
                 for i in range(256)]
 
-    def _dominant_hue(self):
-        """判断印章主色：红章加深红像素、蓝章加深蓝像素。
-        读的是当前导入印章的平均色（先按 alpha 加权），不猜参数。"""
-        acc = {"R": 0.0, "B": 0.0}
-        col = {"R": 0.0, "B": 0.0}
+    def _ink_stats(self, img):
+        """按 alpha 加权统计印章里 红 / 黑 / 蓝 三类墨色像素的占比。
+
+        判据（对缩略图做，快）：
+          · 红：R 明显高于 G、B（差 ≥ 30/255）
+          · 蓝：B 明显高于 R、G（差 ≥ 30/255）
+          · 黑：三通道都偏暗（均值 < 150/255）且互相接近（极差 < 40/255）
+        白底 alpha=0 不计入。返回 (red, black, blue, dominant)：
+        dominant ∈ {'R','K','B'}，占比最大的那一类。
+        """
+        red_w = black_w = blue_w = 0.0
         for s in self.seals.values():
             try:
                 im = s["img"].convert("RGBA")
-                im.thumbnail((64, 64), Image.BILINEAR)
+                im.thumbnail((96, 96), Image.BILINEAR)
                 a = np.asarray(im, dtype=np.float32) / 255.0
                 al = a[..., 3]
                 tot = float(al.sum())
                 if tot <= 1e-6:
                     continue
                 r, g, b = a[..., 0], a[..., 1], a[..., 2]
-                red = np.clip(r - np.maximum(g, b), 0, 1)
-                blu = np.clip(b - np.maximum(r, g), 0, 1)
-                col["R"] += float((red * al).sum() / tot)
-                col["B"] += float((blu * al).sum() / tot)
-                acc["R"] += float((r * al).sum() / tot)
-                acc["B"] += float((b * al).sum() / tot)
+                rng = np.maximum(np.maximum(r, g), b) - np.minimum(np.minimum(r, g), b)
+                mean = (r + g + b) / 3.0
+                m_black = (mean < 0.59) & (rng < 0.157)          # 暗且中性
+                m_red = (~m_black) & (r - np.maximum(g, b) >= 0.118)
+                m_blue = (~m_black) & (b - np.maximum(r, g) >= 0.118)
+                red_w += float((m_red * al).sum() / tot)
+                black_w += float((m_black * al).sum() / tot)
+                blue_w += float((m_blue * al).sum() / tot)
             except Exception:
                 continue
-        if col["R"] <= 1e-6 and col["B"] <= 1e-6:
-            # 抠图后红/蓝差值为 0（灰度章、黑章）：退化为「哪个通道更亮」
-            return "R" if acc["R"] >= acc["B"] else "B"
-        return "R" if col["R"] >= col["B"] else "B"
+        scores = {"R": red_w, "K": black_w, "B": blue_w}
+        dom = max(scores, key=lambda k: scores[k])
+        return red_w, black_w, blue_w, dom
 
-    def _hue_mask(self, rgb):
-        """主色像素掩膜（L 图，255=主色 / 0=其它），按印章主色返回。
-        红章：R 明显高于 G、B 的像素；蓝章：B 明显高于 R、G 的像素。
-        白底与灰黑三通道接近，自然落在 0，不会被重压。"""
-        r, g, b = rgb.split()
-        try:
-            if self._dominant_hue() == "B":
-                diff = ImageChops.subtract(b, ImageChops.lighter(r, g))
-            else:
-                diff = ImageChops.subtract(r, ImageChops.lighter(g, b))
-        except Exception:
-            return Image.new("L", rgb.size, 255)
-        # 差值 0–255 → 掩膜：低于 18 视为「非主色」，高于 60 视为「纯主色」
-        return diff.point(lambda v: 255 if v >= 60 else (v * 255 // 60 if v >= 18 else 0))
+    def _ink_mask(self, rgb, dom):
+        """目标墨色像素掩膜（L，255=要加深 / 0=不动）。
+        dom='R' 取红像素，'B' 取蓝像素，'K' 取中性暗像素。"""
+        a = np.asarray(rgb, dtype=np.float32) / 255.0
+        r, g, b = a[..., 0], a[..., 1], a[..., 2]
+        rng = np.maximum(np.maximum(r, g), b) - np.minimum(np.minimum(r, g), b)
+        mean = (r + g + b) / 3.0
+        if dom == "K":
+            m = (mean < 0.66) & (rng < 0.20)
+        elif dom == "B":
+            m = (b - np.maximum(r, g) >= 0.10)
+        else:
+            m = (r - np.maximum(g, b) >= 0.10)
+        return Image.fromarray((m * 255).astype(np.uint8), "L")
 
     def enhance(self, img):
         """对比度 + 加深。加深按印章主色分通道压：
@@ -383,29 +390,25 @@ class StampModel:
         if abs(cf - 1.0) >= 1e-6:
             rgb = ImageEnhance.Contrast(rgb).enhance(cf)
         if dp > 0:
-            # 加深分两步，避免「整通道压暗 → 灰黑一起变黑、红变暗红发黑」：
-            #   1) 主色通道按像素重压：红章压 R、蓝章压 B，让红更红、蓝更蓝；
-            #      G/B（蓝章的 R/G）保持不动，颜色不会被压成灰。
-            #   2) 灰黑（非主色像素）只做轻微整体压暗，符合「少量加深」。
-            g_main = 1.0 + 1.0 * dp
-            g_side = 1.0 + 0.12 * dp
-            mask = self._hue_mask(rgb)
-            r, g, b = rgb.split()
-            lut_main = self._hue_lut(g_main)
-            lut_side = self._hue_lut(g_side)
-            if self._dominant_hue() == "B":
-                # 蓝章：B 重压；R/G 只在非主色处轻压
-                b_heavy = b.point(lut_main) if lut_main else b
-                b = Image.composite(b_heavy, b.point(lut_side) if lut_side else b, mask)
-                if lut_side:
-                    r, g = r.point(lut_side), g.point(lut_side)
-            else:
-                # 红章：R 重压；G/B 只在非主色处轻压
-                r_heavy = r.point(lut_main) if lut_main else r
-                r = Image.composite(r_heavy, r.point(lut_side) if lut_side else r, mask)
-                if lut_side:
-                    g, b = g.point(lut_side), b.point(lut_side)
-            rgb = Image.merge("RGB", (r, g, b))
+            # 加深：检查印章里红/黑/蓝三类墨色像素占比，谁占比大就加深谁。
+            # 红章压 R 通道、蓝章压 B 通道、黑章三通道一起压（中性暗像素）。
+            # 只作用于占比最大的那一类，其它颜色不动——避免整图发黑或串色。
+            _r, _k, _b, dom = self._ink_stats(img)
+            mask = self._ink_mask(rgb, dom)          # 255=要加深的目标像素
+            g_gamma = 1.0 + 1.2 * dp                 # 加深强度
+            lut = self._hue_lut(g_gamma)
+            if lut is not None:
+                r, g, b = rgb.split()
+                if dom == "B":
+                    b = Image.composite(b.point(lut), b, mask)
+                elif dom == "K":
+                    # 黑：三通道同压，保持中性不偏色
+                    r = Image.composite(r.point(lut), r, mask)
+                    g = Image.composite(g.point(lut), g, mask)
+                    b = Image.composite(b.point(lut), b, mask)
+                else:
+                    r = Image.composite(r.point(lut), r, mask)
+                rgb = Image.merge("RGB", (r, g, b))
         op = max(0.0, min(100.0, self.opacity)) / 100.0
         if alpha is None:
             # 没有 alpha（白底图）又要调透明：先补一条全不透明通道再统一缩放
@@ -430,8 +433,6 @@ class StampModel:
         base = os.path.splitext(os.path.basename(self.pdf_path))[0]
         suffix = "_签章.pdf" if self.split_mode else "_盖章.pdf"
         out = self._unique(os.path.join(out_dir, base + suffix))
-        enhance_on = ((abs(self.contrast - 100.0) > 1e-6) or self.deepen > 0
-                      or abs(getattr(self, "opacity", 100.0) - 100.0) > 1e-6)
         src = fitz.open(self.pdf_path)
         out_doc = fitz.open()
         try:
@@ -439,17 +440,15 @@ class StampModel:
                 page = src[i]
                 pw, ph = page.rect.width, page.rect.height
                 op = out_doc.new_page(width=pw, height=ph)
-                if enhance_on:
-                    img = self.enhance(eng._pixmap_image(page, 200 / 72))
-                    buf = io.BytesIO()
-                    img.save(buf, format="PNG", optimize=True)
-                    op.insert_image(fitz.Rect(0, 0, pw, ph), stream=buf.getvalue())
-                else:
-                    op.show_pdf_page(fitz.Rect(0, 0, pw, ph), src, i)
+                # 底稿始终矢量原样：对比度/加深/透明度只作用于印章，不作用于 PDF 页
+                op.show_pdf_page(fitz.Rect(0, 0, pw, ph), src, i)
                 for (sl, st, sr, sb), strip in self.placements(i):
                     rect = fitz.Rect(sl, st, sr, sb)
                     if rect.width <= 0 or rect.height <= 0:
                         continue
+                    # 6 类印章（骑缝1/2、尾页甲/乙、首页甲/乙）都从这里出，
+                    # 统一走 enhance：透明度缩放 alpha、对比度/加深改色，所见即所得
+                    strip = self.enhance(strip)
                     buf = io.BytesIO()
                     strip.save(buf, format="PNG")
                     op.insert_image(rect, stream=buf.getvalue(), overlay=True)
@@ -707,10 +706,10 @@ class StampCanvas(QWidget):
                 # （之前为了"看得见"强行放大到 14px，结果竖条溢出了选中框。）
                 sub = QRectF(dst.right() - sliver, dst.top(), sliver, dst.height())
                 im = self.m._strip(idx, self.m.page)
-                pm = pil_to_pix(im)
+                pm = pil_to_pix(self.m.enhance(im))
                 p.drawPixmap(sub.toRect(), pm)
             else:
-                p.drawPixmap(dst.toRect(), pil_to_pix(s_["img"]))
+                p.drawPixmap(dst.toRect(), pil_to_pix(self.m.enhance(s_["img"])))
 
         self._paint_frame(p)
         p.end()
@@ -1570,7 +1569,7 @@ class StampPage(QWidget):
             self.range_field.clear()
             self.contrast_field.setText("100")
             self.deepen_field.setText("0")
-            self.chk_white.setChecked(False)
+            self.chk_white.setChecked(True)   # 去白底默认勾选，与初始态一致
             self.chk_rgb.setChecked(False)
             self.seg.set_index(1)
         finally:

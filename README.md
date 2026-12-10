@@ -2,7 +2,7 @@
 
 面向图文快印与办公场景的 Windows 桌面工具（Python + PySide6 + PyInstaller + Inno Setup）。
 
-当前版本：**v9.1.40**
+当前版本：**v9.1.41**
 
 ## 功能模块
 
@@ -56,4 +56,4 @@ python -m PyInstaller --noconfirm "NF Studio v9.spec"
 "C:\Program Files\Inno Setup 7\ISCC.exe" "NF Graphic v9.0.1 安装脚本.iss"
 ```
 
-产物：`dist_vXXXX\NF Graphic v9\`（one-folder），安装包为 `NF Graphic v9.1.40 安装版.exe`。
+产物：`dist_vXXXX\NF Graphic v9\`（one-folder），安装包为 `NF Graphic v9.1.41 安装版.exe`。
