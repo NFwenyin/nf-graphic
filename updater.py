@@ -19,7 +19,7 @@ import tempfile
 import time
 import zipfile
 
-APP_VERSION = "9.1.44"
+APP_VERSION = "9.1.45"
 
 GITHUB_OWNER = "NFwenyin"
 GITHUB_REPO = "nf-graphic"

@@ -14,9 +14,9 @@ from PySide6.QtWidgets import (
 
 from nfcore import (
     DEFAULT_THEME_ID, THEMES, T, ComboField, ElideLabel, FlatButton, IconButton,
-    MiniProgress, TextField, ThemeSwatch, apply_theme, c, draw_icon, engine, f,
-    fit_label_columns, load_theme_id, reset_ui_config, save_theme_id, style_box,
-    theme, theme_bus, theme_index, theme_index_of,
+    MiniProgress, TextField, ThemeSwatch, apply_theme, c, dpi_label, draw_icon,
+    engine, f, fit_label_columns, load_theme_id, reset_ui_config, save_theme_id,
+    style_box, theme, theme_bus, theme_index, theme_index_of,
     quiet_error,
 )
 
@@ -63,8 +63,10 @@ DEFAULT_EXPORT_DIR = os.path.join(os.path.expanduser("~"), "Desktop")
 
 # 全局 DPI 七档，与 v8 一致：「原图」跟随每张图片自身 DPI（缺省 300），
 # 其余档位统一按像素换算；证件照、抠图导出尺寸都读这一处。
+# 默认「原图」：底稿矢量原样保留、图片型 PDF 也不做无谓重采样，
+# 既避免盖章把整页文字转成位图，也让输出体积贴近原文件。
 DPI_PRESETS = ["原图", "72", "150", "200", "300", "600", "1200"]
-DEFAULT_DPI = "300"
+DEFAULT_DPI = "原图"
 
 
 class AppState(QObject):
@@ -289,10 +291,11 @@ class CommandBar(QWidget):
 
     def _on_dpi(self, t: str):
         self.state.dpi = t
-        # 同步到引擎：图片型 PDF 导出按此重采样，矢量 PDF 自动跳过
+        # 同步到引擎：图片型 PDF 导出按此重采样，矢量 PDF 自动跳过。
+        # 必须走 engine()，不能裸 import——工程里存在两份 nf_engine 实例，
+        # 写进 A 而导出读 B，就是「首次改 DPI 被吞掉」的根因。
         try:
-            import nf_engine
-            nf_engine.EXPORT_DPI["value"] = int(t) if str(t).isdigit() else 0
+            engine().EXPORT_DPI["value"] = int(t) if str(t).isdigit() else 0
         except Exception as exc:
             quiet_error(exc)
         self.state.changed.emit()
@@ -337,8 +340,7 @@ class CommandBar(QWidget):
         # CMYK 已下线：颜色模式恒为 RGB，不再联动导出转换
         self.state.color_mode = "RGB"
         try:
-            import nf_engine
-            nf_engine.EXPORT_CMYK["on"] = False
+            engine().EXPORT_CMYK["on"] = False
         except Exception as exc:
             quiet_error(exc)
         self.state.changed.emit()
@@ -350,8 +352,8 @@ class CommandBar(QWidget):
         if sb is not None and hasattr(sb, "set_export_summary"):
             try:
                 sb.set_export_summary(
-                    "%s · %s · %sdpi" % (self._cur_fmt(), self.state.color_mode,
-                                         self.state.dpi))
+                    "%s · %s · %s" % (self._cur_fmt(), self.state.color_mode,
+                                      dpi_label(self.state.dpi)))
             except Exception as exc:
                 quiet_error(exc)
 
@@ -410,7 +412,7 @@ class StatusBar(QWidget):
         h.addStretch(1)
         # 「导出摘要」并入状态栏：格式与预计文件数直接显示在这里，
         # 不再单独占一张折叠卡（原卡折叠时既看不见又白占位置）。
-        self.out_fmt = QLabel("PDF · RGB · 300dpi")
+        self.out_fmt = QLabel("PDF · RGB · 原图")
         self.out_fmt.setFont(f(11))
         self.out_fmt.setStyleSheet("color:%s;" % T.TEXT_2)
         h.addWidget(self.out_fmt)
@@ -557,12 +559,12 @@ class MainWindow(QMainWindow):
         self.cmd = CommandBar(self.state)
         self.cmd.export_clicked.connect(self._on_export)
         rv.addWidget(self.cmd)
-        # 启动即把顶栏 DPI / 颜色同步进引擎，避免「界面显示 300、引擎按原图」不一致
+        # 启动即把顶栏 DPI / 颜色同步进引擎，避免「界面显示 150、引擎按 300」不一致
         try:
-            import nf_engine
-            nf_engine.EXPORT_DPI["value"] = (
+            eng = engine()
+            eng.EXPORT_DPI["value"] = (
                 int(self.state.dpi) if str(self.state.dpi).isdigit() else 0)
-            nf_engine.EXPORT_CMYK["on"] = False   # CMYK 已下线
+            eng.EXPORT_CMYK["on"] = False         # CMYK 已下线
         except Exception as exc:
             quiet_error(exc)
 

@@ -38,10 +38,20 @@ def engine():
     path = next((p for p in cands if os.path.isfile(p)), None)
     if path is None:
         raise RuntimeError("找不到业务引擎 nf_engine.py")
+    prev = sys.modules.get("nf_engine")
     spec = importlib.util.spec_from_file_location("nf_engine", path)
     mod = importlib.util.module_from_spec(spec)
     sys.modules["nf_engine"] = mod
     spec.loader.exec_module(mod)
+    # 重载会把模块级运行时开关拨回默认（顶栏 DPI / 颜色模式）。若此前已有
+    # 一份实例，把它已写入的值继承过来，否则「先改 DPI 再首次导入文件」会被
+    # 悄悄改回默认——界面显示 150、实际按 300 导出。
+    if prev is not None and prev is not mod:
+        for _k in ("EXPORT_DPI", "EXPORT_CMYK"):
+            _src = getattr(prev, _k, None)
+            _dst = getattr(mod, _k, None)
+            if isinstance(_src, dict) and isinstance(_dst, dict):
+                _dst.update(_src)
     # 开发期：模型放在工程根目录时也能被找到（发布后模型随包在 _internal）
     try:
         root = os.path.abspath(os.path.join(here, os.pardir))
@@ -83,6 +93,14 @@ def quiet_error(exc, where: str = "") -> None:
             sys.stderr.write("[quiet] %s:%d %s: %s\n" % _QUIET_LOG[-1])
     except Exception:
         pass
+
+
+def dpi_label(text) -> str:
+    """顶栏 DPI 文案 → 状态条展示：数字补 dpi，「原图」原样（不能写成「原图dpi」）。"""
+    t = str(text or "").strip()
+    if t.isdigit():
+        return "%sdpi" % t
+    return t or "原图"
 
 
 class T:

@@ -18,9 +18,9 @@ from PySide6.QtWidgets import (
 
 from nfcore import (
     T, CheckRow, ComboField, FlatButton, IconButton, NumField, PanZoomCanvas,
-    btn_row_full, Row, Section, Segment, TextField, c, draw_icon, engine, f,
-    icon_pix, pil_to_pix, style_box, unique_path, SlotField, SliderField,
-    quiet_error,
+    btn_row_full, Row, Section, Segment, TextField, c, dpi_label, draw_icon,
+    engine, f, icon_pix, pil_to_pix, style_box, unique_path, SlotField,
+    SliderField, quiet_error,
 )
 
 # 「尺寸」预设下拉的序号 -> 直径(cm)；0 是「自定义」，不参与换算
@@ -1611,7 +1611,7 @@ class StampPage(QWidget):
 
         # 导出摘要已并入底部状态栏
         self.status.set_export_summary(
-            fmt="PDF · %s · %sdpi" % (self.state.color_mode, self.state.dpi),
+            fmt="PDF · %s · %s" % (self.state.color_mode, dpi_label(self.state.dpi)),
             files="%d 个 PDF" % (1 if (has_pdf and has_seal) else 0))
 
     def export(self):

@@ -116,14 +116,20 @@ def _pdf_save_maybe_cmyk(doc, dst):
 
 
 # ══ 全局导出 DPI（顶栏七档）══════════════════════════════════
-# 语义：只对「图片型 PDF」（扫描件/带图）起作用；纯文字/矢量 PDF 的线条、
+# 语义：只对「图片型 PDF」（扫描件/整页位图）起作用；纯文字/矢量 PDF 的线条、
 # 字体是数学描述，缩放不变形，强行按 DPI 重采样反而变糊，所以跳过。
-EXPORT_DPI = {"value": 300}      # 0 = 原图（不重采样）
+# 默认 0 = 原图：直存原文件，矢量与文字原样、体积最小。界面默认档也是「原图」。
+EXPORT_DPI = {"value": 0}        # 0 = 原图（不重采样）
 
 
 def _pdf_is_vector_only(doc) -> bool:
-    """整本是否「纯文字/矢量」PDF：页面里的图片都用不满一个小角，
-    且没有明显的大位图。带一张整页扫描图就会判为图片型。"""
+    """整本是否「纯文字/矢量」PDF：页面里没有整页级的位图。
+
+    判据只看「单张图是否盖住大半个页面」——扫描件是一张图铺满，而印章、
+    水印、页眉 logo 只占一角。历史阈值 2% 会把 4cm 印章（约占 A4 的 2.5%）
+    误判成图片型，连带整本 PDF 的文字一起光栅化：300dpi 下体积涨 95 倍、
+    可提取文字归零。
+    """
     try:
         for page in doc:
             area = abs(page.rect.width * page.rect.height)
@@ -132,10 +138,10 @@ def _pdf_is_vector_only(doc) -> bool:
             for info in page.get_image_info():
                 bb = info.get("bbox")
                 if not bb:
-                    return False
+                    continue          # 单条图信息异常，跳过而非否定整本
                 w = max(0.0, bb[2] - bb[0])
                 h = max(0.0, bb[3] - bb[1])
-                if (w * h) / area > 0.02:      # 超过页面 2% 就算「带图」
+                if (w * h) / area >= 0.5:     # 铺满半页以上 → 扫描件
                     return False
     except Exception:
         return False
