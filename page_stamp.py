@@ -17,9 +17,10 @@ from PySide6.QtWidgets import (
 )
 
 from nfcore import (
-    T, CheckRow, ComboField, FlatButton, IconButton, NumField, btn_row_full,
-    Row, ScrollBar, Section, Segment, TextField, c, draw_icon, engine, f,
+    T, CheckRow, ComboField, FlatButton, IconButton, NumField, PanZoomCanvas,
+    btn_row_full, Row, Section, Segment, TextField, c, draw_icon, engine, f,
     icon_pix, pil_to_pix, style_box, unique_path, SlotField, SliderField,
+    quiet_error,
 )
 
 # 「尺寸」预设下拉的序号 -> 直径(cm)；0 是「自定义」，不参与换算
@@ -77,8 +78,8 @@ class StampModel:
         if self.doc:
             try:
                 self.doc.close()
-            except Exception:
-                pass
+            except Exception as exc:
+                quiet_error(exc)
         self.doc = fitz.open(path)
         self.pdf_path = path
         self.page = 0
@@ -279,8 +280,8 @@ class StampModel:
                 # 两侧各留一点余量，避免把章的细边切掉
                 pad = max(1, int((x1 - x0) * 0.01))
                 box = (max(0, x0 - pad), 0, min(w, x1 + pad), h)
-        except Exception:
-            pass
+        except Exception as exc:
+            quiet_error(exc)
         cache[key] = box
         return box
 
@@ -444,7 +445,10 @@ class StampModel:
 
 
 # ------------------------------------------------------------------ 画布
-class StampCanvas(QWidget):
+class StampCanvas(PanZoomCanvas):
+    # 纸张边缘也留 4px 松手余量：贴边的章要能点得到
+    PAN_SLACK = 4.0
+
     moved = Signal()
     zoom_changed = Signal(int)
     # 还没载入 PDF 时，单击画布就是要导入「待盖 PDF」
@@ -472,12 +476,7 @@ class StampCanvas(QWidget):
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setMinimumSize(200, 200)
         # 放大后纸张超出可视区：右侧/底部出现滚动条，被裁掉的部分能拖出来
-        self.vbar = ScrollBar(True, self)
-        self.hbar = ScrollBar(False, self)
-        self.vbar.moved.connect(lambda v: self._scroll_to(v, None))
-        self.hbar.moved.connect(lambda v: self._scroll_to(None, v))
-        self.vbar.hide()
-        self.hbar.hide()
+        self._init_pan_zoom()
 
     def refresh(self, force: bool = False):
         if not self.m.doc:
@@ -497,15 +496,12 @@ class StampCanvas(QWidget):
         self.update()
 
     # 坐标换算
-    def _bars_pad(self):
-        """可视区让位：右/下给滚动条轨道，左/上也留同样留白，四边对称。"""
-        return 12, 12
 
     def fit_scale(self):
         if not self._img_pt:
             return 1.0
         pw, ph = self._img_pt
-        mr, mb = self._bars_pad()
+        mr, mb = self._view_margins()
         return max(0.01, min((self.width() - 2 * mr - 32) / pw,
                              (self.height() - 2 * mb - 32) / ph))
 
@@ -514,7 +510,7 @@ class StampCanvas(QWidget):
         if not self._img_pt:
             self._scale, self._off = 1.0, QPointF(0, 0)
             return 1.0, self._off
-        mr, mb = self._bars_pad()
+        mr, mb = self._view_margins()
         base = self.fit_scale() * self._zoom_rel
         pw, ph = self._img_pt
         off = QPointF(mr + (self.width() - 2 * mr - pw * base) / 2 + self._pan.x(),
@@ -522,66 +518,13 @@ class StampCanvas(QWidget):
         self._scale, self._off = base, off
         return base, off
 
-    def _clamp_pan(self):
-        """纸张不能被拖离视口：最多拖到边缘对齐，保证上下每块内容都够得着。"""
-        if not self._img_pt:
-            self._pan = QPointF(0, 0)
-            return
-        mr, mb = self._bars_pad()
-        pw, ph = self._img_pt
-        base = self.fit_scale() * self._zoom_rel
-        lim_x = max(0.0, (pw * base - (self.width() - 2 * mr)) / 2.0 + 4)
-        lim_y = max(0.0, (ph * base - (self.height() - 2 * mb)) / 2.0 + 4)
-        self._pan = QPointF(max(-lim_x, min(lim_x, self._pan.x())),
-                            max(-lim_y, min(lim_y, self._pan.y())))
-
     def _content_size(self):
         if not self._img_pt:
             return 0.0, 0.0, 0.0, 0.0
-        mr, mb = self._bars_pad()
+        mr, mb = self._view_margins()
         pw, ph = self._img_pt
         base = self.fit_scale() * self._zoom_rel
         return pw * base, ph * base, self.width() - 2 * mr, self.height() - 2 * mb
-
-    def _layout_bars(self):
-        """滚动条贴住画布右/下边缘并内缩 4px：悬浮细条，不通栏抢视线。"""
-        vw, vh = self.width(), self.height()
-        inset = 4
-        self.vbar.setGeometry(vw - 12 - inset, inset, 12,
-                              vh - 2 * inset - (12 if self.hbar.isVisible() else 0))
-        self.hbar.setGeometry(inset, vh - 12 - inset,
-                              vw - 2 * inset - (12 if self.vbar.isVisible() else 0), 12)
-
-    def _update_bars(self):
-        w, h, aw, ah = self._content_size()
-        has = w > 0
-        need_v = has and h > ah + 0.5
-        need_h = has and w > aw + 0.5
-        if self.vbar.isVisible() != need_v:
-            self.vbar.setVisible(need_v)
-        if self.hbar.isVisible() != need_h:
-            self.hbar.setVisible(need_h)
-        self._clamp_pan()
-        self._sync_bars()
-        self._layout_bars()
-
-    def _sync_bars(self):
-        w, h, aw, ah = self._content_size()
-        if w <= 0:
-            return
-        if self.vbar.isVisible() and h > ah:
-            self.vbar.set_state(0.5 - self._pan.y() / (h - ah), min(1.0, ah / h))
-        if self.hbar.isVisible() and w > aw:
-            self.hbar.set_state(0.5 - self._pan.x() / (w - aw), min(1.0, aw / w))
-
-    def _scroll_to(self, vpos, hpos):
-        w, h, aw, ah = self._content_size()
-        if vpos is not None and h > ah:
-            self._pan.setY((0.5 - vpos) * (h - ah))
-        if hpos is not None and w > aw:
-            self._pan.setX((0.5 - hpos) * (w - aw))
-        self._clamp_pan()
-        self.update()
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
@@ -1425,8 +1368,8 @@ class StampPage(QWidget):
         if self.m.doc:
             try:
                 self.m.doc.close()
-            except Exception:
-                pass
+            except Exception as exc:
+                quiet_error(exc)
         self.m.doc = None
         self.m.pdf_path = None
         self.pdf_field.clear()
@@ -1454,8 +1397,8 @@ class StampPage(QWidget):
         if self.chk_white.isChecked():
             try:
                 img = engine()._drop_near_white(img)
-            except Exception:
-                pass
+            except Exception as exc:
+                quiet_error(exc)
         # 与「红蓝章抠图」一致：先把四周空白裁到墨迹边界再使用。
         # 不裁的话，骑缝章按整图宽度竖分，透明/白边会占掉前面几页，
         # 盖出来就是空白（这正是之前"前几页看不到骑缝章"的根因）。
@@ -1463,8 +1406,8 @@ class StampPage(QWidget):
             _eng = engine()
             img = _eng.trim_transparent(img)
             img = _eng._trim_white_margins(img)
-        except Exception:
-            pass
+        except Exception as exc:
+            quiet_error(exc)
         self.m.seals[idx] = {"img": img, "src": Image.open(path).convert("RGBA"),
                              "w": img.width, "h": img.height,
                              "x": 0.0, "y": 0.0, "scale": 1.0}

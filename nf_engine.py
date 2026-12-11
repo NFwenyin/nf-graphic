@@ -88,6 +88,28 @@ EXPORT_CMYK = {"on": False}
 # ══ 全局 UI 缩放比例（字体/预览图/缩略图统一基准；窗口尺寸驱动，全局生效）══
 
 
+# ---------------------------------------------------------------- 静默错误
+_QUIET_LOG = []
+
+
+def _quiet_error(exc, where=""):
+    """记下被容忍的异常（可选依赖缺失 / 素材脏数据），控制流不变。
+
+    引擎里这些 except 是历史容错，收紧类型反而会让边缘素材直接抛错；
+    真正的问题是「静默」——吞掉之后「点了没反应」无从查起。这里留最近
+    40 条记录（`_QUIET_LOG`），设 NF_DEBUG=1 时同时打到 stderr。
+    """
+    try:
+        tb = exc.__traceback__
+        while tb is not None and tb.tb_next is not None:
+            tb = tb.tb_next
+        _QUIET_LOG.append((where or "?", tb.tb_lineno if tb else 0,
+                           type(exc).__name__, str(exc)[:200]))
+        del _QUIET_LOG[:-40]
+        if os.environ.get("NF_DEBUG"):
+            sys.stderr.write("[quiet] %s:%d %s: %s\n" % _QUIET_LOG[-1])
+    except Exception:
+        pass
 def _pdf_save_maybe_cmyk(doc, dst):
     """PDF 落盘统一入口：直存，矢量与文字原样保留（CMYK 分支已下线）。"""
     doc.save(dst, garbage=3, deflate=True)
@@ -300,12 +322,12 @@ def _desktop_dir():
             path = p.value
             try:
                 ctypes.windll.ole32.CoTaskMemFree(p)
-            except Exception:
-                pass
+            except Exception as exc:
+                _quiet_error(exc)
             if path and os.path.isdir(path):
                 return path
-    except Exception:
-        pass
+    except Exception as exc:
+        _quiet_error(exc)
 
     # 2) 旧 API（CSIDL_DESKTOPDIRECTORY = 0x0010）
     try:
@@ -316,8 +338,8 @@ def _desktop_dir():
                 None, 0x0010, None, 0, buf) == 0 and buf.value:
             if os.path.isdir(buf.value):
                 return buf.value
-    except Exception:
-        pass
+    except Exception as exc:
+        _quiet_error(exc)
 
     # 3) 注册表（用户自定义桌面位置）
     try:
@@ -329,8 +351,8 @@ def _desktop_dir():
         v = os.path.expandvars(v)
         if v and os.path.isdir(v):
             return v
-    except Exception:
-        pass
+    except Exception as exc:
+        _quiet_error(exc)
 
     # 4) 环境变量
     for cand in (os.path.join(os.environ.get("OneDrive", ""), "Desktop"),
@@ -368,8 +390,8 @@ def _default_export_dir():
     try:
         import tempfile
         cands.append(tempfile.gettempdir())
-    except Exception:
-        pass
+    except Exception as exc:
+        _quiet_error(exc)
     for d in cands:
         if _writable_dir(d):
             return d
@@ -1907,15 +1929,15 @@ def _idp_model_dirs():
     ds = []
     try:
         ds.append(_idp_app_dir())
-    except Exception:
-        pass
+    except Exception as exc:
+        _quiet_error(exc)
     try:
         exe_dir = os.path.dirname(os.path.abspath(sys.argv[0]))
         for d in (exe_dir, os.path.join(exe_dir, "models")):
             if d not in ds:
                 ds.append(d)
-    except Exception:
-        pass
+    except Exception as exc:
+        _quiet_error(exc)
     return [d for d in ds if d and os.path.isdir(d)]
 
 
@@ -2016,8 +2038,8 @@ def _idp_alpha_from_model(img, path, family, ref):
                     _out = _arr.copy()
                     _out[trans] = _s[trans]
                     al = Image.fromarray(np.clip(_out, 0, 255).astype(np.uint8), "L")
-            except Exception:
-                pass
+            except Exception as exc:
+                _quiet_error(exc)
         return al
     except Exception:
         return None
@@ -2782,8 +2804,8 @@ def _idp_apply_adj(prod, alpha, bg_rgb, dx_mm=0.0, dy_mm=0.0, zoom=1.0, dpi=300)
         if alpha is not None:
             a = alpha if alpha.size == prod.size else alpha.resize(prod.size, Image.LANCZOS)
             person.putalpha(a.convert("L"))
-    except Exception:
-        pass
+    except Exception as exc:
+        _quiet_error(exc)
     px = dx_mm / 25.4 * float(dpi or 300)
     py = dy_mm / 25.4 * float(dpi or 300)
     z = max(0.05, zoom)

@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
 from nfcore import (
     T, CanvasView, Section as Card, CheckRow, ComboField, FlatButton, Hint,
     InlineHint, NumField, SwatchRow, engine, f, pil_to_pix, style_box, unique_name,
+    quiet_error,
 )
 from page_id import ThumbGrid
 from page_pdf import DocToolPage
@@ -161,8 +162,8 @@ class IdPhotoPage(DocToolPage):
         # 顶栏 DPI / 颜色模式 / 导出目录一变，本页底部信息栏立刻跟着刷新
         try:
             self.state.changed.connect(self._on_global_changed)
-        except Exception:
-            pass
+        except Exception as exc:
+            quiet_error(exc)
 
     def _on_global_changed(self):
         self._push_status()
@@ -434,8 +435,8 @@ class IdPhotoPage(DocToolPage):
             cur = i if 0 <= i < len(self.bgs) else -1
             if hasattr(self.gb_swatch, "set_current"):
                 self.gb_swatch.set_current(cur)
-        except Exception:
-            pass
+        except Exception as exc:
+            quiet_error(exc)
 
     # ------------------------------------------------------------ 参数
     def _size_mm(self):
@@ -550,8 +551,8 @@ class IdPhotoPage(DocToolPage):
                 it["out"] = eng._idp_recompose_bg(it["fg"], bg)
                 it["bg_used"] = bg
                 it["tone"] = None      # 底色一变，旧肤色结果作废
-            except Exception:
-                pass
+            except Exception as exc:
+                quiet_error(exc)
         if self.chk_tone.isChecked():
             self._on_tone()            # 底色换了，肤色按新成品再对齐一次
         self._sync_empty_preview()     # 没有成品时预览窗底色也跟着变
@@ -596,8 +597,8 @@ class IdPhotoPage(DocToolPage):
             # 已启用且有成品：立即按新参数重排，不必再点一次「开始处理」
             try:
                 self._build_sheets()
-            except Exception:
-                pass
+            except Exception as exc:
+                quiet_error(exc)
         self._render()
         self._update_sheet_info()
 
@@ -647,8 +648,8 @@ class IdPhotoPage(DocToolPage):
             st = self._status_text()
             st["left"] = "证件照人物换底 · %s" % text
             self.status.set_text(**st)
-        except Exception:
-            pass
+        except Exception as exc:
+            quiet_error(exc)
 
     def reset_values(self):
         self.clear()
@@ -714,8 +715,8 @@ class IdPhotoPage(DocToolPage):
     def _push_status(self):
         try:
             self.status.set_text(**self._status_text())
-        except Exception:
-            pass
+        except Exception as exc:
+            quiet_error(exc)
 
     # ------------------------------------------------------------ 导入
     def _on_drop(self, paths):
@@ -941,8 +942,8 @@ class IdPhotoPage(DocToolPage):
         try:
             self.adj_label.setText(txt)
             self.canvas.set_hint_text(txt)
-        except Exception:
-            pass
+        except Exception as exc:
+            quiet_error(exc)
 
     def _current(self):
         if 0 <= self.idx < len(self.items):
@@ -1016,8 +1017,8 @@ class IdPhotoPage(DocToolPage):
                 it.get("zoom", 1.0), self._dpi_or())
             if res is not None:
                 it["out"] = res
-        except Exception:
-            pass
+        except Exception as exc:
+            quiet_error(exc)
         # 只更新预览窗这一张 + 对应的那一个缩略图格子，
         # 不重建整墙（重建会卡，拖动时每帧都跑不起）
         self.canvas.set_image(self._fit_pix(it.get("out")))
@@ -1045,8 +1046,8 @@ class IdPhotoPage(DocToolPage):
                 rgb, "白底稿 · %s · %s" % (self._bg_name(),
                                          self._size_name_short()))
             self.canvas.set_white_empty(ratio)
-        except Exception:
-            pass
+        except Exception as exc:
+            quiet_error(exc)
 
     def _size_name_short(self) -> str:
         i = self.size_combo.currentIndex()
@@ -1151,8 +1152,8 @@ class IdPhotoPage(DocToolPage):
                 try:
                     a, b = stats[i][0], stats[ref_i][0]
                     dev_max = max(dev_max, float(abs(sum(a) - sum(b))))
-                except Exception:
-                    pass
+                except Exception as exc:
+                    quiet_error(exc)
             except Exception:
                 it["tone"] = None
         self._tone_note = (
@@ -1174,8 +1175,8 @@ class IdPhotoPage(DocToolPage):
                 self.ana_list.clear()
             if hasattr(self, "ana_head") and self.ana_head is not None:
                 self.ana_head.setText("点「肤色校准」里的「分析」，逐张列出 Y/Cb/Cr 与偏差。")
-        except Exception:
-            pass
+        except Exception as exc:
+            quiet_error(exc)
 
     def analyze_skin(self):
         """批量肤色分析（照 v8 移植，改为卡片列表）：逐张给出 Y/Cb/Cr 与相对中位偏差。"""

@@ -16,6 +16,7 @@ from nfcore import (
     T, CanvasView, Section as Card, FlatButton, Hint, IconButton, NavStrip, NumField, Row,
     Segment, StatusHint, TextField, btn_row_full, c, draw_icon, engine, f, pil_to_pix,
     style_box, unique_path,
+    quiet_error,
 )
 
 A4W, A4H = 595.276, 841.89
@@ -161,8 +162,8 @@ class DocToolPage(QWidget):
         if it.get("booklet") is not None:
             try:
                 it["booklet"].close()
-            except Exception:
-                pass
+            except Exception as exc:
+                quiet_error(exc)
         del items[cur]
         if getattr(self, "idx", 0) >= len(items):
             self.idx = max(0, len(items) - 1)
@@ -193,8 +194,8 @@ class DocToolPage(QWidget):
             if b is not None:
                 try:
                     b.set_enabled(bool(enabled))
-                except Exception:
-                    pass
+                except Exception as exc:
+                    quiet_error(exc)
 
     def _nav_page_bounds(self):
         """子类返回 (能否上一面, 能否下一面)。默认按文件数兜底。"""
@@ -396,8 +397,8 @@ def build_saddle(src_paths, flip: str = "long") -> fitz.Document:
                 di, pi = seq[pno - 1]
                 try:
                     page.show_pdf_page(rect, docs[di], pi, rotate=rot)
-                except Exception:
-                    pass    # 空白页 / 无内容页：留白即可
+                except Exception as exc:
+                    quiet_error(exc)
 
         for k in range(n4 // 4):
             front = (n4 - 2 * k, 2 * k + 1)
@@ -413,8 +414,8 @@ def build_saddle(src_paths, flip: str = "long") -> fitz.Document:
         for d in docs:
             try:
                 d.close()
-            except Exception:
-                pass
+            except Exception as exc:
+                quiet_error(exc)
 
 
 class SaddlePage(DocToolPage):
@@ -625,8 +626,8 @@ class SaddlePage(DocToolPage):
             if it.get("booklet") is not None:
                 try:
                     it["booklet"].close()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    quiet_error(exc)
         self.items = []
         self.sel = -1
         self.idx = 0
@@ -671,8 +672,8 @@ class SaddlePage(DocToolPage):
             if old is not None:
                 try:
                     old.close()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    quiet_error(exc)
                 it["booklet"] = None
             try:
                 it["booklet"] = build_saddle(it["path"], self.flip)
@@ -738,8 +739,8 @@ class SaddlePage(DocToolPage):
     def _push_status(self):
         try:
             self.status.set_text(**self._status_text())
-        except Exception:
-            pass
+        except Exception as exc:
+            quiet_error(exc)
 
     def _on_canvas_click(self, zone: int):
         if self._booklet() is None:
@@ -1429,8 +1430,8 @@ class SplitPage(DocToolPage):
     def _push_status(self):
         try:
             self.status.set_text(**self._status_text())
-        except Exception:
-            pass
+        except Exception as exc:
+            quiet_error(exc)
 
     def export(self):
         """批量导出（右上角全局「导出文件」调用）：拆分列表里的全部 PDF。"""

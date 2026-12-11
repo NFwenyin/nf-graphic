@@ -55,13 +55,36 @@ def engine():
             return ds
 
         mod._idp_model_dirs = _dirs
-    except Exception:
-        pass
+    except Exception as exc:
+        quiet_error(exc)
     _ENGINE = mod
     return mod
 
 
-# ---------------------------------------------------------------- 设计令牌
+# ---------------------------------------------------------------- 静默错误
+_QUIET_LOG: list = []
+
+
+def quiet_error(exc, where: str = "") -> None:
+    """记下「被容忍的异常」，控制流不变。
+
+    这些 except 是历史容错：可选依赖没装、模型文件缺失、某张素材脏数据，
+    都该继续跑下去。但静默吞掉会让「点了没反应」无从查起，所以留一条最近
+    40 条的记录，NF_DEBUG=1 时同时打到 stderr。
+    """
+    try:
+        tb = exc.__traceback__
+        while tb is not None and tb.tb_next is not None:
+            tb = tb.tb_next
+        _QUIET_LOG.append((where or "?", tb.tb_lineno if tb else 0,
+                           type(exc).__name__, str(exc)[:200]))
+        del _QUIET_LOG[:-40]
+        if os.environ.get("NF_DEBUG"):
+            sys.stderr.write("[quiet] %s:%d %s: %s\n" % _QUIET_LOG[-1])
+    except Exception:
+        pass
+
+
 class T:
     """浅色白灰黑设计令牌（与 Ardot 设计稿一致）。"""
 
@@ -311,8 +334,8 @@ def ui_config_path() -> str:
             if os.path.isfile(src):
                 import shutil
                 shutil.copy2(src, os.path.join(d, "ui.json"))
-        except Exception:
-            pass
+        except Exception as exc:
+            quiet_error(exc)
     try:
         os.makedirs(d, exist_ok=True)
     except Exception:
@@ -343,8 +366,8 @@ def save_theme_id(tid: str):
         data["theme"] = tid
         with open(p, "w", encoding="utf-8") as fh:
             json.dump(data, fh, ensure_ascii=False, indent=2)
-    except Exception:
-        pass
+    except Exception as exc:
+        quiet_error(exc)
 
 
 def theme_index_of(tid: str) -> int:
@@ -360,8 +383,8 @@ def reset_ui_config():
         p = ui_config_path()
         if os.path.isfile(p):
             os.remove(p)
-    except Exception:
-        pass
+    except Exception as exc:
+        quiet_error(exc)
 
 
 # ---------------------------------------------------------------- 文件名
@@ -681,8 +704,8 @@ class Section(QFrame):
         try:
             fm = QFontMetrics(self.summary_label.font())
             self.summary_label.setMinimumWidth(max(64, fm.horizontalAdvance(text or "") + 4))
-        except Exception:
-            pass
+        except Exception as exc:
+            quiet_error(exc)
         # 无标题栏的卡片：摘要改写在正文第一行的右上角，
         # 否则「未导入 / 0 枚」这类状态会随标题一起消失。
         if not self._show_head and getattr(self, "_summary_inline", None) is not None:
@@ -1649,7 +1672,93 @@ class ScrollBar(QWidget):
         p.end()
 
 
-class CanvasView(QWidget):
+class PanZoomCanvas(QWidget):
+    """带自绘滚动条的缩放画布基类。
+
+    CanvasView / TwoUpCanvas / StampCanvas 需要同一套管道：判断滚动条是否该
+    出现 → 夹取平移 → 同步滑块 → 布局悬浮条。之前三份各写一遍，行为已经
+    分叉（CanvasView 夹取后滑块位置要等下一次重绘才跟上）。这里收成一份，
+    子类只提供 `_content_size()`；几何不同的再覆盖 `_view_margins()` 或
+    `_layout_bars()`。
+    """
+
+    #: 夹取平移时额外允许越界的像素（印章画布留 4px，方便点到贴边的章）
+    PAN_SLACK = 0.0
+
+    def _init_pan_zoom(self):
+        """建两条自绘滚动条并接到平移上；子类 __init__ 里调用一次。"""
+        self.vbar = ScrollBar(True, self)
+        self.hbar = ScrollBar(False, self)
+        self.vbar.moved.connect(lambda v: self._scroll_to(v, None))
+        self.hbar.moved.connect(lambda v: self._scroll_to(None, v))
+        self.vbar.hide()
+        self.hbar.hide()
+
+    # ---------- 几何：子类实现 / 覆盖
+    def _view_margins(self):
+        """可视区内边距：右/下给滚动条轨道，左/上留同样留白，四边对称。"""
+        return 12, 12
+
+    def _content_size(self):
+        """(内容宽, 内容高, 可视宽, 可视高)；没有可显示内容时返回全 0。"""
+        raise NotImplementedError
+
+    def _layout_bars(self):
+        """滚动条贴住画布右/下边缘并内缩 4px：悬浮细条，不通栏抢视线。"""
+        vw, vh = self.width(), self.height()
+        inset = 4
+        self.vbar.setGeometry(vw - 12 - inset, inset, 12,
+                              vh - 2 * inset - (12 if self.hbar.isVisible() else 0))
+        self.hbar.setGeometry(inset, vh - 12 - inset,
+                              vw - 2 * inset - (12 if self.vbar.isVisible() else 0), 12)
+
+    # ---------- 滚动条状态
+    def _update_bars(self):
+        w, h, aw, ah = self._content_size()
+        has = w > 0
+        need_v = has and h > ah + 0.5
+        need_h = has and w > aw + 0.5
+        if self.vbar.isVisible() != need_v:
+            self.vbar.setVisible(need_v)
+        if self.hbar.isVisible() != need_h:
+            self.hbar.setVisible(need_h)
+        self._clamp_pan()
+        self._sync_bars()
+        self._layout_bars()
+
+    def _sync_bars(self):
+        """只更新滑块位置与比例（拖动平移时用，不重算可见性以免布局抖动）。"""
+        w, h, aw, ah = self._content_size()
+        if w <= 0:
+            return
+        if self.vbar.isVisible() and h > ah:
+            self.vbar.set_state(0.5 - self._pan.y() / (h - ah), min(1.0, ah / h))
+        if self.hbar.isVisible() and w > aw:
+            self.hbar.set_state(0.5 - self._pan.x() / (w - aw), min(1.0, aw / w))
+
+    def _scroll_to(self, vpos, hpos):
+        w, h, aw, ah = self._content_size()
+        if vpos is not None and h > ah:
+            self._pan.setY((0.5 - vpos) * (h - ah))
+        if hpos is not None and w > aw:
+            self._pan.setX((0.5 - hpos) * (w - aw))
+        self._clamp_pan()
+        self._sync_bars()
+        self.update()
+
+    def _clamp_pan(self):
+        """纸张不能被拖离视口：最多拖到边缘对齐，保证每块内容都够得着。"""
+        w, h, aw, ah = self._content_size()
+        if w <= 0:
+            self._pan = QPointF(0, 0)
+            return
+        lim_x = max(0.0, (w - aw) / 2.0) + self.PAN_SLACK
+        lim_y = max(0.0, (h - ah) / 2.0) + self.PAN_SLACK
+        self._pan = QPointF(max(-lim_x, min(lim_x, self._pan.x())),
+                            max(-lim_y, min(lim_y, self._pan.y())))
+
+
+class CanvasView(PanZoomCanvas):
     """预览画布：浅灰底 + 居中纸张（圆角/阴影）+ 可选双联标题。
 
     交互：有图后可拖动平移、滚轮缩放（以鼠标为锚点）、双击回正；
@@ -1708,12 +1817,7 @@ class CanvasView(QWidget):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
         # 自绘滚动条：只在纸张超出可视区时出现
-        self.vbar = ScrollBar(True, self)
-        self.hbar = ScrollBar(False, self)
-        self.vbar.moved.connect(lambda v: self._scroll_to(v, None))
-        self.hbar.moved.connect(lambda v: self._scroll_to(None, v))
-        self.vbar.hide()
-        self.hbar.hide()
+        self._init_pan_zoom()
 
     def set_image(self, pix: QPixmap | None):
         if pix is None or not pix.isNull():
@@ -1774,19 +1878,6 @@ class CanvasView(QWidget):
             self._press_zone = None
 
     # ---------- 视口与滚动条
-    def _view_margins(self):
-        """可视区内边距：右侧/底部常留 12px 给滚动条轨道，上/左也留 12px，
-        这样纸张无论缩放到哪一档都不会贴着画布边缘、更不会被滚动条压住。"""
-        return 12, 12
-
-    def _layout_bars(self):
-        """滚动条贴住画布右/下边缘并内缩 4px：像 macOS 的悬浮细条，不通栏抢视线。"""
-        vw, vh = self.width(), self.height()
-        inset = 4
-        self.vbar.setGeometry(vw - 12 - inset, inset, 12,
-                              vh - 2 * inset - (12 if self.hbar.isVisible() else 0))
-        self.hbar.setGeometry(inset, vh - 12 - inset,
-                              vw - 2 * inset - (12 if self.vbar.isVisible() else 0), 12)
 
     def _content_size(self):
         """放大后的纸张尺寸（不含边距），以及可视区尺寸。"""
@@ -1801,54 +1892,6 @@ class CanvasView(QWidget):
             return 0.0, 0.0, 0.0, 0.0
         s = min(aw / pw, ah / ph) * self._zoom
         return pw * s, ph * s, aw, ah
-
-    def _update_bars(self):
-        w, h, aw, ah = self._content_size()
-        has = w > 0
-        need_v = has and h > ah + 0.5
-        need_h = has and w > aw + 0.5
-        if self.vbar.isVisible() != need_v:
-            self.vbar.setVisible(need_v)
-        if self.hbar.isVisible() != need_h:
-            self.hbar.setVisible(need_h)
-        if need_v:
-            self.vbar.set_state(0.5 - self._pan.y() / max(1.0, h - ah) if h > ah else 0.0,
-                                ah / h if h else 1.0)
-        if need_h:
-            self.hbar.set_state(0.5 - self._pan.x() / max(1.0, w - aw) if w > aw else 0.0,
-                                aw / w if w else 1.0)
-        self._clamp_pan()
-        self._layout_bars()
-
-    def _sync_bars(self):
-        """只更新滑块位置与比例（拖动平移时用，不重算可见性以免布局抖动）。"""
-        w, h, aw, ah = self._content_size()
-        if w <= 0:
-            return
-        if self.vbar.isVisible() and h > ah:
-            self.vbar.set_state(0.5 - self._pan.y() / (h - ah), ah / h)
-        if self.hbar.isVisible() and w > aw:
-            self.hbar.set_state(0.5 - self._pan.x() / (w - aw), aw / w)
-
-    def _scroll_to(self, vpos, hpos):
-        w, h, aw, ah = self._content_size()
-        if vpos is not None and h > ah:
-            self._pan.setY((0.5 - vpos) * (h - ah))
-        if hpos is not None and w > aw:
-            self._pan.setX((0.5 - hpos) * (w - aw))
-        self._clamp_pan()
-        self.update()
-
-    def _clamp_pan(self):
-        """纸张不能被拖离视口：最多拖到边缘对齐，保证每块内容都够得着。"""
-        w, h, aw, ah = self._content_size()
-        if w <= 0:
-            self._pan = QPointF(0, 0)
-            return
-        lim_x = max(0.0, (w - aw) / 2.0)
-        lim_y = max(0.0, (h - ah) / 2.0)
-        self._pan = QPointF(max(-lim_x, min(lim_x, self._pan.x())),
-                            max(-lim_y, min(lim_y, self._pan.y())))
 
     # ---------- 缩放 / 平移
     def reset_view(self, silent: bool = False):
@@ -2137,7 +2180,7 @@ class CanvasView(QWidget):
         p.end()
 
 
-class TwoUpCanvas(QWidget):
+class TwoUpCanvas(PanZoomCanvas):
     """双联画布：左「原图」右「效果」，用于抠图页。支持把图片拖进来。
 
     滚轮缩放（以鼠标为锚点）、左键拖动平移、双击回正；
@@ -2171,12 +2214,7 @@ class TwoUpCanvas(QWidget):
         self._drag_from = None
         self.setMouseTracking(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.vbar = ScrollBar(True, self)
-        self.hbar = ScrollBar(False, self)
-        self.vbar.moved.connect(lambda v: self._scroll_to(v, None))
-        self.hbar.moved.connect(lambda v: self._scroll_to(None, v))
-        self.vbar.hide()
-        self.hbar.hide()
+        self._init_pan_zoom()
 
     # ---------- 缩放 / 平移
     def reset_view(self):
@@ -2212,46 +2250,10 @@ class TwoUpCanvas(QWidget):
         vh = self.height() - mb
         return vw * self._zoom, vh * self._zoom, vw, vh
 
-    def _clamp_pan(self):
-        w, h, aw, ah = self._content_size()
-        lim_x = max(0.0, (w - aw) / 2.0)
-        lim_y = max(0.0, (h - ah) / 2.0)
-        self._pan = QPointF(max(-lim_x, min(lim_x, self._pan.x())),
-                            max(-lim_y, min(lim_y, self._pan.y())))
-
     def _layout_bars(self):
         vw, vh = self.width(), self.height()
         self.vbar.setGeometry(vw - 12, 0, 12, vh - (12 if self.hbar.isVisible() else 0))
         self.hbar.setGeometry(0, vh - 12, vw - (12 if self.vbar.isVisible() else 0), 12)
-
-    def _update_bars(self):
-        w, h, aw, ah = self._content_size()
-        need_v = h > ah + 0.5
-        need_h = w > aw + 0.5
-        if self.vbar.isVisible() != need_v:
-            self.vbar.setVisible(need_v)
-        if self.hbar.isVisible() != need_h:
-            self.hbar.setVisible(need_h)
-        self._clamp_pan()
-        self._sync_bars()
-        self._layout_bars()
-
-    def _sync_bars(self):
-        w, h, aw, ah = self._content_size()
-        if self.vbar.isVisible() and h > ah:
-            self.vbar.set_state(0.5 - self._pan.y() / (h - ah), min(1.0, ah / h))
-        if self.hbar.isVisible() and w > aw:
-            self.hbar.set_state(0.5 - self._pan.x() / (w - aw), min(1.0, aw / w))
-
-    def _scroll_to(self, vpos, hpos):
-        w, h, aw, ah = self._content_size()
-        if vpos is not None and h > ah:
-            self._pan.setY((0.5 - vpos) * (h - ah))
-        if hpos is not None and w > aw:
-            self._pan.setX((0.5 - hpos) * (w - aw))
-        self._clamp_pan()
-        self._sync_bars()
-        self.update()
 
     def wheelEvent(self, e):
         d = e.angleDelta().y()

@@ -1,10 +1,23 @@
 # NF Studio v9 · 验收测试报告
 
-- 当前版本：**v9.1.43**
-- 交付物：`E:\NF Graphic\preview_9.1.43\NF Graphic.exe`（one-folder 打包，约 1.1 GB）
+- 当前版本：**v9.1.44**
+- 交付物：`E:\NF Graphic\preview_9.1.44\NF Graphic.exe`（one-folder 打包，约 1.1 GB）
 - 引擎：`v9\nf_engine.py`（PySide6 外壳 + 纯引擎，9.1.43 起已移除 v8 遗留 Tk 界面）
 - 最近测试日期：**2026-12-11**
 - 测试方式：真实资料驱动**真实 UI 路径**（脚本化注入，仅拦截模态框，不改业务分支）
+
+---
+
+## 〇之五、v9.1.44：画布管道归一 + 静默异常留痕（行为不变）
+
+| 项 | 内容 |
+|---|---|
+| 重复实现 | `CanvasView` / `TwoUpCanvas` / `page_stamp.StampCanvas` 各自手写了一套「判断滚动条是否出现 → 夹取平移 → 同步滑块 → 布局悬浮条」，3 份 × 5~6 个方法。新增 `nfcore.PanZoomCanvas` 基类收敛为一份；子类只留 `_content_size()`，几何不同的（`TwoUpCanvas`）再覆盖 `_view_margins()` / `_layout_bars()`，印章画布用 `PAN_SLACK = 4.0` 保留「贴边章也能点到」的 4px 松量 |
+| 顺手修的分叉 | `CanvasView` 以前在夹取平移前就把滑块位置算好，夹取后滑块要等下一次重绘才对齐；统一走「先夹取、再同步」 |
+| 代码量 | 三个画布合计 −110 行；`PanZoomCanvas` 新增 85 行，净减 25 行且只剩一处维护点 |
+| 静默捕获 | 全项目 51 处 `except Exception: pass`（UI 42 + 引擎 9）改为 `except Exception as exc: quiet_error(exc)`。控制流完全不变（照样吞掉），但会把「哪一行、什么异常、什么消息」记进最近 40 条环形缓冲；设 `NF_DEBUG=1` 时同时打到 stderr。解决的是「点了没反应」无从取证，不是把容错收紧 |
+| 未收紧的部分 | 引擎 26 处宽捕获里，`zxingcpp.read_barcodes`、`scipy/onnxruntime` 导入、`cv2` 形态学、RVM 推理等都可能抛出非标准异常，收紧类型会让边缘素材从「降级」变「失败」，因此只留痕不改类型 |
+| 回归 | 八页面 `--shot` 渲染、证件照双路线（liying / hivision 均 295×413、底色正确）、身份证 JPG、红/蓝章 PNG、盖章 PDF、骑马钉、拆分 PDF 全部通过；正常路径 `quiet_error` 记录数为 0（说明没有把正常流程当异常吞）；画布缩放/拖动/滚动条拖动/双击回正/缩放后 resize 逐项验证 |
 
 ---
 

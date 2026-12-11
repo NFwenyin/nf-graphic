@@ -17,6 +17,7 @@ from nfcore import (
     MiniProgress, TextField, ThemeSwatch, apply_theme, c, draw_icon, engine, f,
     fit_label_columns, load_theme_id, reset_ui_config, save_theme_id, style_box,
     theme, theme_bus, theme_index, theme_index_of,
+    quiet_error,
 )
 
 MODULES = [
@@ -292,8 +293,8 @@ class CommandBar(QWidget):
         try:
             import nf_engine
             nf_engine.EXPORT_DPI["value"] = int(t) if str(t).isdigit() else 0
-        except Exception:
-            pass
+        except Exception as exc:
+            quiet_error(exc)
         self.state.changed.emit()
         self._refresh_summary()
 
@@ -338,8 +339,8 @@ class CommandBar(QWidget):
         try:
             import nf_engine
             nf_engine.EXPORT_CMYK["on"] = False
-        except Exception:
-            pass
+        except Exception as exc:
+            quiet_error(exc)
         self.state.changed.emit()
         self._refresh_summary()
 
@@ -351,8 +352,8 @@ class CommandBar(QWidget):
                 sb.set_export_summary(
                     "%s · %s · %sdpi" % (self._cur_fmt(), self.state.color_mode,
                                          self.state.dpi))
-            except Exception:
-                pass
+            except Exception as exc:
+                quiet_error(exc)
 
     def _cur_fmt(self) -> str:
         return getattr(self, "_fmt", "PDF")
@@ -562,8 +563,8 @@ class MainWindow(QMainWindow):
             nf_engine.EXPORT_DPI["value"] = (
                 int(self.state.dpi) if str(self.state.dpi).isdigit() else 0)
             nf_engine.EXPORT_CMYK["on"] = False   # CMYK 已下线
-        except Exception:
-            pass
+        except Exception as exc:
+            quiet_error(exc)
 
         self.stack = QStackedWidget()
         rv.addWidget(self.stack, 1)
@@ -598,12 +599,12 @@ class MainWindow(QMainWindow):
                 if callable(fn):
                     try:
                         fn()
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        quiet_error(exc)
             try:
                 page.reset_values()
-            except Exception:
-                pass
+            except Exception as exc:
+                quiet_error(exc)
         # 2) 全局设置回默认
         self.state.export_dir = DEFAULT_EXPORT_DIR
         self.state.dpi = DEFAULT_DPI
@@ -795,8 +796,8 @@ class MainWindow(QMainWindow):
         try:
             self.status.set_text(left="正在重启以完成更新…")
             QApplication.processEvents()
-        except Exception:
-            pass
+        except Exception as exc:
+            quiet_error(exc)
         os._exit(0)
 
     def current_page(self):
@@ -816,8 +817,8 @@ def load_icon_image():
         p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "NF Graphic 图标.png")
         if os.path.isfile(p):
             return Image.open(p)
-    except Exception:
-        pass
+    except Exception as exc:
+        quiet_error(exc)
     try:
         from PIL import Image
         eng = engine()
@@ -888,13 +889,13 @@ def selftest():
     text = "\n".join(lines)
     try:
         print(text)
-    except Exception:
-        pass
+    except Exception as exc:
+        quiet_error(exc)
     try:
         with open(os.path.join(os.getcwd(), "_selftest.txt"), "w", encoding="utf-8") as fh:
             fh.write(text + "\n")
-    except Exception:
-        pass
+    except Exception as exc:
+        quiet_error(exc)
     return 0
 
 
@@ -913,8 +914,8 @@ def run():
             from nfcore import pil_to_pix
             from PySide6.QtGui import QIcon
             app.setWindowIcon(QIcon(pil_to_pix(px)))
-        except Exception:
-            pass
+        except Exception as exc:
+            quiet_error(exc)
     apply_theme(theme_index_of(load_theme_id()), repaint=False)
     w = MainWindow()
     w.show()

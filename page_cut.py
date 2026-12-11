@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 from nfcore import (
     T, Section as Card, CheckRow, ComboField, FlatButton, Hint, NumField, Row, TextField,
     TwoUpCanvas, btn_row_full, engine, f, pil_to_pix,
+    quiet_error,
 )
 from page_pdf import DocToolPage
 
@@ -373,8 +374,8 @@ class CutPage(DocToolPage):
             got = img.info.get("dpi")
             if got and len(got) >= 1 and got[0] and float(got[0]) > 1:
                 return float(got[0])
-        except Exception:
-            pass
+        except Exception as exc:
+            quiet_error(exc)
         return 300.0
 
     def clear(self):
@@ -517,8 +518,8 @@ class CutPage(DocToolPage):
     def _push_status(self):
         try:
             self.status.set_text(**self._status_text())
-        except Exception:
-            pass
+        except Exception as exc:
+            quiet_error(exc)
 
     def on_show(self):
         self._push_status()

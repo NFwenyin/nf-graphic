@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 from nfcore import (
     T, CheckRow, FlatButton, NumField,
     engine, f, pil_to_pix, style_box, unique_name,
+    quiet_error,
 )
 from page_pdf import DocToolPage
 
@@ -496,8 +497,8 @@ class IdPage(DocToolPage):
         # 参数全部搬到顶部控制条，右侧检查器列本页不再使用
         try:
             self.inspector_column().setVisible(False)
-        except Exception:
-            pass
+        except Exception as exc:
+            quiet_error(exc)
         self.per_page = _FixedPerPage(PER_PAGE)   # 兼容旧接口
         self._build_ui()
         self._refresh_grids()
@@ -685,8 +686,8 @@ class IdPage(DocToolPage):
         try:
             self.status.set_export_summary(
                 files="%d 张 · %d 页 A4" % (n, len(self._pages())))
-        except Exception:
-            pass
+        except Exception as exc:
+            quiet_error(exc)
 
     def on_show(self):
         self.status.set_text(left="身份证批量抠图 · 就绪",
@@ -728,8 +729,8 @@ class IdPage(DocToolPage):
             return
         try:
             engine()          # 主线程预热引擎，避免工作线程里首次导入模块
-        except Exception:
-            pass
+        except Exception as exc:
+            quiet_error(exc)
         self._new_from = len(self.items)
         self._added = 0
         self._fails = []
@@ -800,16 +801,16 @@ class IdPage(DocToolPage):
                 self._prog_on = True
             self.status.set_progress(done, total)
             self.status.set_text(left="正在识别卡边 第 %d/%d 张" % (done, total))
-        except Exception:
-            pass
+        except Exception as exc:
+            quiet_error(exc)
 
     def _set_proc_visible(self, on: bool):
         self._prog_on = bool(on)
         if not on:
             try:
                 self.status.finish_progress()
-            except Exception:
-                pass
+            except Exception as exc:
+                quiet_error(exc)
 
     def _set_import_enabled(self, on: bool):
         for b in (self.btn_imp, self.btn_clr):

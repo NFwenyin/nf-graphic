@@ -16,7 +16,7 @@
 ;   5. 卸载旧版由 Inno 的 [InstallDelete]/自动识别处理，无需手写。
 
 #define MyAppName "NF Graphic"
-#define MyAppVersion "9.1.43"
+#define MyAppVersion "9.1.44"
 #define MyAppPublisher "NFwenyin"
 #define MyAppExeName "NF Graphic.exe"
 #define MySourceDir "E:\NF Graphic\v9\dist_release\NF Graphic v9"
@@ -31,7 +31,7 @@ DefaultDirName=D:\Program Files\{#MyAppName}
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
 OutputDir=E:\NF Graphic\v9\out_installer
-OutputBaseFilename=NF Graphic v9.1.43 安装版
+OutputBaseFilename=NF Graphic v9.1.44 安装版
 SetupIconFile={#MyAppIcon}
 Compression=lzma2/max
 SolidCompression=yes
