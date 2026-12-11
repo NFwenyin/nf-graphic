@@ -19,7 +19,7 @@ import tempfile
 import time
 import zipfile
 
-APP_VERSION = "9.1.45"
+APP_VERSION = "9.1.46"
 
 GITHUB_OWNER = "NFwenyin"
 GITHUB_REPO = "nf-graphic"
@@ -51,6 +51,209 @@ def log(msg: str):
             fh.write("[%s] %s\n" % (time.strftime("%H:%M:%S"), msg))
     except Exception:
         pass
+
+
+_FOLDERID_DESKTOP = "{B4BFCC3A-DB2C-424C-B029-7FE99A87C641}"
+DOWNLOAD_SUBDIR = "NF Graphic 更新"
+
+
+def desktop_dir() -> str:
+    """系统「桌面」的真实路径。
+
+    不能硬拼 %USERPROFILE%\\Desktop 或 expanduser("~/Desktop")：桌面被 OneDrive
+    备份、或被组策略迁到别的盘时，那两处只是个空壳目录，安装包丢进去用户
+    在桌面上根本看不到。优先问系统的 Known Folder API，它认重定向。
+    """
+    if os.name == "nt":
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            class _GUID(ctypes.Structure):
+                _fields_ = [("Data1", wintypes.DWORD),
+                            ("Data2", wintypes.WORD),
+                            ("Data3", wintypes.WORD),
+                            ("Data4", ctypes.c_ubyte * 8)]
+
+            guid = _GUID()
+            if ctypes.windll.ole32.CLSIDFromString(
+                    _FOLDERID_DESKTOP, ctypes.byref(guid)) == 0:
+                buf = ctypes.c_wchar_p()
+                hr = ctypes.windll.shell32.SHGetKnownFolderPath(
+                    ctypes.byref(guid), 0, None, ctypes.byref(buf))
+                path = buf.value or ""
+                try:
+                    ctypes.windll.ole32.CoTaskMemFree(buf)
+                except Exception:
+                    pass
+                if hr == 0 and path and os.path.isdir(path):
+                    return path
+        except Exception as e:
+            log("desktop known-folder failed: %s" % e)
+
+        # 老系统兜底：CSIDL_DESKTOPDIRECTORY(0x10) 同样认重定向
+        try:
+            import ctypes
+
+            buf = ctypes.create_unicode_buffer(260)
+            if ctypes.windll.shell32.SHGetFolderPathW(
+                    None, 0x0010, None, 0, buf) == 0 and os.path.isdir(buf.value):
+                return buf.value
+        except Exception as e:
+            log("desktop SHGetFolderPath failed: %s" % e)
+
+        # 再兜底：注册表里的桌面值（可能是 %USERPROFILE% 形式）
+        try:
+            import winreg
+
+            key = r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders"
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key) as k:
+                raw = winreg.QueryValueEx(k, "Desktop")[0]
+            p = os.path.expandvars(raw)
+            if os.path.isdir(p):
+                return p
+        except Exception as e:
+            log("desktop registry failed: %s" % e)
+
+    p = os.path.join(os.path.expanduser("~"), "Desktop")
+    return p if os.path.isdir(p) else os.path.expanduser("~")
+
+
+def desktop_download_path() -> str:
+    """桌面更新目录的路径（只算路径，不建目录）。
+
+    下载前要用它建目录，删除后要用它判断「文件夹还在不在」；
+    后者绝不能再触发一次 makedirs，否则刚删掉的空目录又长回来。
+    """
+    d = desktop_dir()
+    return os.path.join(d, DOWNLOAD_SUBDIR) if d else ""
+
+
+def download_dir() -> str:
+    """更新文件的落盘目录 = 桌面上独立子目录（可见、可直接双击安装）。
+
+    用一个子目录而不是直接甩在桌面根：既不和用户自己的文件混在一起，
+    清理时也只需动这个自己的文件夹。桌面不可写时退回 LOCALAPPDATA，
+    保证更新流程不会因为换目录而失败。
+    """
+    p = desktop_download_path()
+    if p:
+        try:
+            os.makedirs(p, exist_ok=True)
+            probe = os.path.join(p, ".wtest")
+            with open(probe, "w") as fh:
+                fh.write("1")
+            try:
+                os.remove(probe)
+            except OSError:
+                pass
+            return p
+        except OSError as e:
+            log("desktop download dir unusable (%s): %s" % (p, e))
+    return UPDATE_DIR
+
+
+def remove_download_folder() -> bool:
+    """删掉桌面上的更新文件夹本身（连同里面的补丁/安装包）。
+
+    更新一旦落地，这个文件夹就没用了。桌面是用户自己的地盘，不能留一个
+    「NF Graphic 更新」在那儿占几百 MB，所以更新完成、以及每次启动检查时
+    都试着把它整个清掉。只删本程序自己放进去的文件名，然后只在目录已空时
+    rmdir——万一用户往里丢了别的东西，宁可留着也不误删。
+
+    返回是否已彻底删掉（文件被占用时返回 False，下次启动会再试）。
+    """
+    d = desktop_download_path()
+    if not d:
+        return True
+    if os.path.normcase(d) == os.path.normcase(UPDATE_DIR):
+        return True
+    if not os.path.isdir(d):
+        return True
+    try:
+        for name in os.listdir(d):
+            low = name.lower()
+            full = os.path.join(d, name)
+            if not os.path.isfile(full):
+                continue
+            if (low.startswith(PATCH_PREFIX.lower()) and low.endswith(".zip")) \
+                    or low == INSTALLER_ASSET.lower():
+                try:
+                    os.remove(full)
+                    log("removed download %s" % full)
+                except OSError as e:
+                    log("remove download failed (%s): %s" % (full, e))
+                    return False
+        try:
+            os.rmdir(d)
+            log("removed download folder %s" % d)
+            return True
+        except OSError as e:
+            # 还有别的文件（用户的，或正在被安装器占用）
+            log("download folder not empty (%s): %s" % (d, e))
+            return False
+    except Exception as e:
+        log("remove download folder failed: %s" % e)
+        return False
+
+
+_DLCLEAN = r"""@echo off
+set "D=__DIR__"
+set "P=__PATCH__"
+set "S=__SETUP__"
+set "T=__EXTRA__"
+for /l %%i in (1,1,90) do (
+  if not exist "%D%" exit /b 0
+  del /f /q "%D%\%P%" >nul 2>&1
+  del /f /q "%D%\%S%" >nul 2>&1
+  if not "%T%"=="" del /f /q "%D%\%T%" >nul 2>&1
+  rd /q "%D%" >nul 2>&1
+  ping -n 2 127.0.0.1 >nul
+)
+exit /b 1
+"""
+
+
+def _short_path(p: str) -> str:
+    """尽量转 8.3 短路径：bat 用 mbcs 写，短路径全是 ASCII，中文桌面名不会乱码。"""
+    if os.name != "nt":
+        return p
+    try:
+        import ctypes
+
+        buf = ctypes.create_unicode_buffer(1024)
+        n = ctypes.windll.kernel32.GetShortPathNameW(p, buf, 1024)
+        if 0 < n < 1024:
+            return buf.value
+    except Exception:
+        pass
+    return p
+
+
+def schedule_folder_cleanup(extra_name: str = "") -> bool:
+    """全量更新后挂一个隐藏等待器，安装器一放手就删掉桌面文件夹。
+
+    安装包正在被 Inno 执行，父进程当场删不掉；新版本启动时的 cleanup 也
+    可能和安装器退出抢时间。这个 bat 每 2 秒试一次，最多等 3 分钟，
+    只删本程序自己的补丁/安装包名，目录非空（用户放了别的东西）就不动。
+    """
+    d = desktop_download_path()
+    if not d or not os.path.isdir(d):
+        return True
+    try:
+        body = (_DLCLEAN.replace("__DIR__", _short_path(d))
+                .replace("__PATCH__", PATCH_PREFIX + "*.zip")
+                .replace("__SETUP__", INSTALLER_ASSET)
+                .replace("__EXTRA__", extra_name or ""))
+        bat = os.path.join(UPDATE_DIR, "dlclean.bat")
+        os.makedirs(UPDATE_DIR, exist_ok=True)
+        with open(bat, "w", encoding="mbcs", errors="replace") as fh:
+            fh.write(body)
+        log("scheduled download folder cleanup for %s" % d)
+        return run_detached(["cmd.exe", "/c", bat])
+    except Exception as e:
+        log("schedule folder cleanup failed: %s" % e)
+        return False
 
 
 def ver_key(v) -> tuple:
@@ -341,10 +544,12 @@ def run_detached(args, cwd=None) -> bool:
 
 
 def cleanup_downloads(exclude: str = "", keep_setup: bool = False) -> int:
-    """清掉更新目录里的下载残留，返回释放的字节数。
+    """清掉更新留下的下载残留，返回释放的字节数。
 
-    历史遗留问题：每更新一次就在 LOCALAPPDATA\\NFStudioUpdater 留下一个
-    补丁 zip（7MB）或全量安装包（565MB），从不清理。用户实测累积到 609MB。
+    历史遗留问题：每更新一次就留下一个补丁 zip（7MB）或全量安装包（565MB），
+    从不清理，用户实测累积到 609MB。下载位置现在在桌面的「NF Graphic 更新」，
+    工作目录（stage / rollout.bat / 日志）仍留在 LOCALAPPDATA\\NFStudioUpdater，
+    两边都要扫。
 
     保留规则：
       · rollout.log        永远保留（排查用，几 KB）
@@ -352,10 +557,11 @@ def cleanup_downloads(exclude: str = "", keep_setup: bool = False) -> int:
       · keep_setup=True    保留全量安装包（补丁更新时不清，万一还要全量兜底）
     """
     freed = 0
-    try:
-        if not os.path.isdir(UPDATE_DIR):
-            return 0
-    except Exception:
+    dirs = []
+    for d in (UPDATE_DIR, download_dir()):
+        if d and d not in dirs and os.path.isdir(d):
+            dirs.append(d)
+    if not dirs:
         return 0
 
     excl = os.path.normcase(os.path.abspath(exclude)) if exclude else ""
@@ -384,21 +590,27 @@ def cleanup_downloads(exclude: str = "", keep_setup: bool = False) -> int:
         except Exception as e:
             log("cleanup skip %s: %s" % (path, e))
 
-    try:
-        for name in os.listdir(UPDATE_DIR):
-            low = name.lower()
-            full = os.path.join(UPDATE_DIR, name)
-            if low == "rollout.log":
-                continue
-            if low.startswith(PATCH_PREFIX.lower()) and low.endswith(".zip"):
-                _rm(full)
-            elif low == INSTALLER_ASSET.lower():
-                if not keep_setup:
+    for base in dirs:
+        try:
+            for name in os.listdir(base):
+                low = name.lower()
+                full = os.path.join(base, name)
+                if low == "rollout.log":
+                    continue
+                if low.startswith(PATCH_PREFIX.lower()) and low.endswith(".zip"):
                     _rm(full)
-            elif low in ("stage", "rollout.bat", "rollout.vbs"):
-                _rm(full)
-    except Exception as e:
-        log("cleanup list failed: %s" % e)
+                elif low == INSTALLER_ASSET.lower():
+                    if not keep_setup:
+                        _rm(full)
+                elif low in ("stage", "rollout.bat", "rollout.vbs", "dlclean.bat"):
+                    _rm(full)
+        except Exception as e:
+            log("cleanup list failed (%s): %s" % (base, e))
+
+    # 桌面那个文件夹本身也要收掉：更新完还留个空壳（或几百 MB 的安装包）
+    # 在桌面，用户会反复来问「这是什么，能删吗」。
+    if not keep_setup:
+        remove_download_folder()
 
     if freed:
         log("cleanup freed %.1f MB" % (freed / 1024.0 / 1024.0))
@@ -433,7 +645,16 @@ def apply_patch(zip_path: str) -> bool:
         #   · run_detached 用 CREATE_NO_WINDOW + CREATE_BREAKAWAY_FROM_JOB：
         #     cmd 及其管道子进程（find/tasklist）窗口全部隐藏，且脱离主程序
         #     作业对象，主程序退出不会连带杀掉它，start 已无必要。
-        return run_detached(["cmd.exe", "/c", bat])
+        ok = run_detached(["cmd.exe", "/c", bat])
+        if ok:
+            # 补丁已落到 stage、rollout 已在跑，zip 和桌面文件夹都可以收掉了。
+            # 删不掉（被占用）也不影响更新，下次启动 cleanup 会再试。
+            try:
+                os.remove(zip_path)
+            except OSError as e:
+                log("remove patch zip failed: %s" % e)
+            remove_download_folder()
+        return ok
     except Exception as e:
         log("apply patch failed: %s" % e)
         return False
@@ -531,8 +752,8 @@ def check(current: str = None):
     cur = current or APP_VERSION
     log("check start current=%s packaged=%s" % (cur, is_packaged()))
     # 启动即清理上一次更新留下的下载残留（补丁 zip / stage / 全量安装包）。
-    # 此刻新版本已经在跑，旧文件肯定用不到了；不清理的话每次更新都会
-    # 在 LOCALAPPDATA\NFStudioUpdater 累积（用户实测累积到 609MB）。
+    # 此刻新版本已经在跑，旧文件肯定用不到了；不清理的话每次更新都会留下
+    # 一个几百 MB 的包（用户实测累积到 609MB）。桌面目录与工作目录都会扫。
     try:
         cleanup_downloads()
     except Exception as e:
@@ -613,9 +834,17 @@ def fetch_and_apply(info, on_progress=None):
     """下载 → 校验 → 落地。返回 (ok, 消息)。on_progress(done, total) 用于显示进度。"""
     if not info or info.get("kind") in ("current", "error"):
         return False, (info or {}).get("reason", "无需更新")
-    os.makedirs(UPDATE_DIR, exist_ok=True)
+    # 下载落到桌面的「NF Graphic 更新」：用户看得见、能自己双击重装，
+    # 也方便在更新失败时按提示找到安装包。桌面不可写时 download_dir()
+    # 会退回 LOCALAPPDATA，这里无需再判。
     name = info.get("asset") or "update.bin"
-    dest = os.path.join(UPDATE_DIR, name)
+    dest = os.path.join(download_dir(), name)
+    try:
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+    except OSError:
+        os.makedirs(UPDATE_DIR, exist_ok=True)
+        dest = os.path.join(UPDATE_DIR, name)
+    log("download dest %s" % dest)
     ok = download(info["urls"], dest, info.get("size") or 0, progress=on_progress)
     if not ok:
         return False, "下载失败，请检查网络后重试"
@@ -644,4 +873,5 @@ def fetch_and_apply(info, on_progress=None):
                        "2) 安全软件拦截了安装程序。\n\n"
                        "可手动完成升级：安装包已下载到\n%s\n"
                        "双击它并选择「是」即可。" % dest)
-    return True, "安装程序已启动，请稍候"
+    schedule_folder_cleanup(name if name != INSTALLER_ASSET else "")
+    return True, "安装程序已启动，更新完成后桌面文件夹会自动清除"

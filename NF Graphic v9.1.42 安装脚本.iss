@@ -16,7 +16,7 @@
 ;   5. 卸载旧版由 Inno 的 [InstallDelete]/自动识别处理，无需手写。
 
 #define MyAppName "NF Graphic"
-#define MyAppVersion "9.1.45"
+#define MyAppVersion "9.1.46"
 #define MyAppPublisher "NFwenyin"
 #define MyAppExeName "NF Graphic.exe"
 #define MySourceDir "E:\NF Graphic\v9\dist_release\NF Graphic v9"
@@ -31,7 +31,7 @@ DefaultDirName=D:\Program Files\{#MyAppName}
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
 OutputDir=E:\NF Graphic\v9\out_installer
-OutputBaseFilename=NF Graphic v9.1.45 安装版
+OutputBaseFilename=NF Graphic v9.1.46 安装版
 SetupIconFile={#MyAppIcon}
 Compression=lzma2/max
 SolidCompression=yes
@@ -66,5 +66,6 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: de
 Filename: "{app}\{#MyAppExeName}"; Description: "立即运行 {#MyAppName}"; Flags: nowait postinstall skipifsilent
 
 [UninstallDelete]
-; 清理运行期可能残留的日志与缓存目录
+; 清理运行期可能残留的日志与缓存目录（桌面上的更新包由更新器自行清除，不在此处理）
 Type: filesandordirs; Name: "{localappdata}\NFGraphicUpdater"
+Type: filesandordirs; Name: "{localappdata}\NFStudioUpdater"
