@@ -154,7 +154,11 @@ def build(force_full: bool = False) -> dict:
         "exe_size": exe_size,
         "internal_fingerprint": fp[:16],
         "internal_files": nfiles,
-        "patch": {"name": patch_name, "size": patch_size, "sha256": _sha(patch_path)},
+        # 补丁只在「_internal 未变」时才提供：依赖变了还只换 exe，
+        # 会出现 exe 与新依赖错配（见更新方案文档 16.7(1)）。
+        # 全量通道一律不给补丁，更新器会自然走安装包。
+        "patch": ({"name": patch_name, "size": patch_size, "sha256": _sha(patch_path)}
+                  if mode == "patch" else None),
         "installer": None,
         # Inno 安装包（v8 老用户的升级入口，资产名固定 NF-Graphic-Setup.exe）
         "setup": None,
@@ -202,7 +206,10 @@ def build(force_full: bool = False) -> dict:
     print("\n=== v%s 发布包 ===" % ver)
     print("通道    %s（%s）" % (mode, why))
     print("exe     %.2f MB  sha=%s…" % (exe_size / 1048576, exe_sha[:16]))
-    print("补丁    %s  %.2f MB" % (patch_name, patch_size / 1048576))
+    if man.get("patch"):
+        print("补丁    %s  %.2f MB" % (patch_name, patch_size / 1048576))
+    else:
+        print("补丁    无（依赖级更新，直发安装包）")
     if man["installer"]:
         print("全量    %s  %.1f MB" % (man["installer"]["name"],
                                       man["installer"]["size"] / 1048576))
@@ -295,8 +302,9 @@ def push(rel: dict):
     existing = {a["name"]: a["id"] for a in r.get("assets") or []}
 
     # 2. 上传资产（同名先删）
-    files = [os.path.join(out, "NFGraphic-Manifest.json"),
-             os.path.join(out, rel["manifest"]["patch"]["name"])]
+    files = [os.path.join(out, "NFGraphic-Manifest.json")]
+    if rel["manifest"].get("patch"):
+        files.append(os.path.join(out, rel["manifest"]["patch"]["name"]))
     if rel["manifest"].get("installer"):
         files.append(os.path.join(out, rel["manifest"]["installer"]["name"]))
     # 安装包以固定别名上传：v8 更新器按 NF-Graphic-Setup.exe 找资产
