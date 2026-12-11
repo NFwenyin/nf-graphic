@@ -188,7 +188,7 @@ def build(force_full: bool = False) -> dict:
                         "path": setup}
     else:
         print("  !! 未找到 %s 的安装包，跨版本用户将无法自动更新" % ver)
-        print("     请先编译：ISCC.exe \"NF Graphic v9.0.1 安装脚本.iss\"")
+        print("     请先编译：ISCC.exe \"NF Graphic v9.1.42 安装脚本.iss\"")
 
     man_path = os.path.join(out, "NFGraphic-Manifest.json")
     with open(man_path, "w", encoding="utf-8") as fh:
