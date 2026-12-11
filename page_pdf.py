@@ -14,7 +14,8 @@ from PySide6.QtWidgets import (
 
 from nfcore import (
     T, CanvasView, Section as Card, FlatButton, Hint, IconButton, NavStrip, NumField, Row,
-    Segment, StatusHint, TextField, btn_row_full, c, draw_icon, engine, f, pil_to_pix, style_box,
+    Segment, StatusHint, TextField, btn_row_full, c, draw_icon, engine, f, pil_to_pix,
+    style_box, unique_path,
 )
 
 A4W, A4H = 595.276, 841.89
@@ -202,18 +203,6 @@ class DocToolPage(QWidget):
         cur = getattr(self, "sel", -1)
         return (n > 0 and cur > 0), (n > 0 and cur < n - 1)
 
-    def _sync_nav_buttons_legacy(self):
-        """（保留旧实现备查，当前不再调用。）"""
-        items = getattr(self, "items", None) or []
-        n = len(items)
-        cur = getattr(self, "sel", -1)
-        for b, enabled in ((getattr(self, "nav_card_prev", None), n > 0 and cur > 0),
-                           (getattr(self, "nav_card_next", None), n > 0 and cur < n - 1)):
-            if b is not None:
-                try:
-                    b.set_enabled(bool(enabled))
-                except Exception:
-                    pass
 
     def _sync_card_stretch(self, card, has_items: bool):
         """有文件 -> 指定卡片伸展、列表吃满；没文件 -> 收缩、控件靠上。
@@ -328,9 +317,6 @@ class DocToolPage(QWidget):
     def reset_values(self):
         """「重置软件」钩子：子类覆盖，把本页参数控件拨回出厂值。"""
 
-    def reset_defaults(self):
-        """页脚与预览重算（重置后统一收尾）。"""
-        self._sync_footer_pad()
 
     def set_action_ready(self, ready: bool, note: str = None):
         """未就绪：按钮显示提示语并置灰；就绪：换成动作名并可选图标。"""
@@ -345,13 +331,6 @@ class DocToolPage(QWidget):
 
     def inspector_column(self):
         return self.layout().itemAt(1).widget()
-
-    def add_footer_button(self, text, fn, primary=False):
-        """页脚附加按钮：与主按钮并排等宽（保持页脚 56px 高）。"""
-        b = FlatButton(text, primary=primary, height=34, fill=True)
-        b.clicked.connect(fn)
-        self._footer_row.addWidget(b, 1)
-        return b
 
 
 class PageNavBar(NavStrip):
@@ -706,8 +685,6 @@ class SaddlePage(DocToolPage):
         self._refresh_list()
         self._render()
 
-    def _rebuild(self):
-        self._rebuild_all()
 
     def _render(self):
         it = self._current()
@@ -915,8 +892,6 @@ class SplitDiagram(QWidget):
         self.update()
 
     # ---------- 页对
-    def _group_of(self, i: int) -> int:
-        return i // self.per
 
     def _pair(self):
         """返回 (左页号, 右页号) —— 固定双页窗口：1、2 → 3、4 → 5、6 …
@@ -926,14 +901,14 @@ class SplitDiagram(QWidget):
         """
         if self.total <= 0:
             return None, None
-        l = max(0, min(self.left_idx, self.total - 1))
-        r = l + 1
-        return l, (r if r < self.total else None)
+        left = max(0, min(self.left_idx, self.total - 1))
+        right = left + 1
+        return left, (right if right < self.total else None)
 
     def _ensure_pair(self):
         """只为当前页对的两页渲染位图（按需，不预渲染整本）。"""
-        l, r = self._pair()
-        for idx in (l, r):
+        left, right = self._pair()
+        for idx in (left, right):
             if idx is None or idx in self._pix:
                 continue
             self._pix[idx] = self._render(idx)
@@ -1072,9 +1047,9 @@ class SplitDiagram(QWidget):
             p.end()
             return
 
-        l, r = self._pair()
+        left, right = self._pair()
         self._ensure_pair()
-        if l is None or l not in self._pix:
+        if left is None or left not in self._pix:
             p.setPen(c(T.TEXT_FAINT))
             p.setFont(f(12))
             p.drawText(self.rect(), int(Qt.AlignmentFlag.AlignCenter), "正在生成预览…")
@@ -1091,8 +1066,8 @@ class SplitDiagram(QWidget):
         lr = QRectF(area.x(), area.y(), half_w, area.height())
         rr = QRectF(area.x() + half_w + gap, area.y(), half_w, area.height())
 
-        for rect, idx, cap in ((lr, l, "第 %d 页" % (l + 1)),
-                               (rr, r, ("第 %d 页" % (r + 1)) if r is not None else None)):
+        for rect, idx, cap in ((lr, left, "第 %d 页" % (left + 1)),
+                               (rr, right, ("第 %d 页" % (right + 1)) if right is not None else None)):
             p.setPen(QPen(c(T.BORDER), 1))
             p.setBrush(c(T.PAPER))
             p.drawRect(rect)
@@ -1521,12 +1496,5 @@ class SplitPage(DocToolPage):
 
 
 def _unique(path: str) -> str:
-    if not os.path.exists(path):
-        return path
-    root, ext = os.path.splitext(path)
-    i = 1
-    while True:
-        p = "%s(%d)%s" % (root, i, ext)
-        if not os.path.exists(p):
-            return p
-        i += 1
+    # 与 page_stamp 共用同一套「(n) 后缀」规则，实现集中在 nfcore
+    return unique_path(path)

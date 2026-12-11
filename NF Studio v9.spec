@@ -25,17 +25,14 @@ a = Analysis(
         # 必须显式列出，否则打包后 import 失败、版本号回退成兜底的 9.0.0
         'updater',
         # 引擎（以数据文件形式随包，需显式列出其依赖）
-        'tkinter', 'tkinter.filedialog', 'tkinter.messagebox', 'tkinter.ttk',
-        'tkinter.constants', 'tkinter.font', 'tkinter.colorchooser',
-        'tkinter.simpledialog', 'tkinter.commondialog',
+        # v9.1.43 起：引擎里的旧 Tk 界面已删除，tkinter / ImageTk 不再需要
         'ctypes', 'ctypes.wintypes', '_ctypes',
-        'PIL', 'PIL.Image', 'PIL.ImageTk', 'PIL.ImageDraw', 'PIL.ImageFont',
+        'PIL', 'PIL.Image', 'PIL.ImageDraw', 'PIL.ImageFont',
         'PIL.ImageEnhance', 'PIL.ImageOps', 'PIL.ImageFilter',
         'PIL.ImageChops', 'PIL.ImageStat', 'PIL.ImageColor', 'PIL.ImageMath',
-        'PIL._imagingtk', 'PIL.PngImagePlugin', 'PIL.JpegImagePlugin',
+        'PIL.PngImagePlugin', 'PIL.JpegImagePlugin',
         'PIL.WebPImagePlugin', 'PIL.BmpImagePlugin', 'PIL.GifImagePlugin',
         'winreg', 'concurrent.futures',
-        'PIL._tkinter_finder',
         'cv2', 'numpy', 'fitz', 'pymupdf',
         'onnxruntime', 'mtcnnruntime', 'zxingcpp',
     ],

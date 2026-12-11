@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
 from nfcore import (
     T, CheckRow, ComboField, FlatButton, IconButton, NumField, btn_row_full,
     Row, ScrollBar, Section, Segment, TextField, c, draw_icon, engine, f,
-    icon_pix, pil_to_pix, style_box, SlotField, SliderField,
+    icon_pix, pil_to_pix, style_box, unique_path, SlotField, SliderField,
 )
 
 # 「尺寸」预设下拉的序号 -> 直径(cm)；0 是「自定义」，不参与换算
@@ -36,24 +36,6 @@ SEAL_ROWS = [
     (3, "尾页甲方"),
     (4, "尾页乙方"),
 ]
-
-
-def pair_row(l1, w1, l2, w2, label_w=52):
-    """双列参数行：左标签+控件 右标签+控件，等宽平分。"""
-    row = QWidget()
-    row.setStyleSheet("background:transparent;")
-    h = QHBoxLayout(row)
-    h.setContentsMargins(0, 0, 0, 0)
-    h.setSpacing(6)
-    for lb, w in ((l1, w1), (l2, w2)):
-        q = QLabel(lb)
-        q.setFont(f(12))
-        q.setStyleSheet("color:%s;background:transparent;" % T.TEXT_SUB)
-        q.setFixedWidth(label_w)
-        q.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        h.addWidget(q)
-        h.addWidget(w, 1)
-    return row
 
 
 class StampModel:
@@ -125,8 +107,6 @@ class StampModel:
             return None
         return (s["x"], s["y"], s["x"] + w, s["y"] + h)
 
-    def group_boxes(self):
-        return [b for b in (self.box(2), self.box(1)) if b]
 
     # ---------- 吸附
     def snap_main(self):
@@ -460,15 +440,7 @@ class StampModel:
 
     @staticmethod
     def _unique(path: str) -> str:
-        if not os.path.exists(path):
-            return path
-        root, ext = os.path.splitext(path)
-        i = 1
-        while True:
-            p = "%s(%d)%s" % (root, i, ext)
-            if not os.path.exists(p):
-                return p
-            i += 1
+        return unique_path(path)
 
 
 # ------------------------------------------------------------------ 画布
@@ -1403,23 +1375,6 @@ class StampPage(QWidget):
             self.chk_rgb.blockSignals(False)
         self._on_enhance()
 
-    def _kv(self, key: str, val: str, box) -> QLabel:
-        row = QWidget()
-        row.setStyleSheet("background:transparent;")
-        h = QHBoxLayout(row)
-        h.setContentsMargins(0, 1, 0, 1)
-        h.setSpacing(8)
-        a = QLabel(key)
-        a.setFont(f(12))
-        a.setStyleSheet("color:%s;background:transparent;" % T.TEXT_SUB)
-        b = QLabel(val)
-        b.setFont(f(12))
-        b.setStyleSheet("color:%s;background:transparent;" % T.TEXT_2)
-        h.addWidget(a)
-        h.addStretch(1)
-        h.addWidget(b)
-        box.add(row)
-        return b
 
     def set_action_ready(self, ready: bool, note: str = None):
         """底部导出按钮已取消（改走顶栏全局「导出文件」），保留空实现兼容旧调用。"""

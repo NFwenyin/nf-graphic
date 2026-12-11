@@ -28,7 +28,7 @@ import zipfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
-PKG_DIR = r"E:\NF Graphic\preview_9.1.42"          # 已打包好的 onedir 交付目录（9.1.42 修复版）
+PKG_DIR = r"E:\NF Graphic\preview_9.1.43"          # 已打包好的 onedir 交付目录（9.1.43 审计版）
 OUT_DIR = os.path.join(HERE, "out_release")
 STATE = os.path.join(HERE, "release_state.json")   # 记录上一版指纹，用于判断能否增量
 TOKEN_FILE = r"E:\NF Graphic\.token"
@@ -160,11 +160,16 @@ def build(force_full: bool = False) -> dict:
         "setup": None,
     }
 
-    # 全量：把 onedir 打成 zip（Inno 安装包另行编译，这里先出可分发包）
-    full_zip = None
-    if mode == "full":
+    # 安装包每次都要带：跨版本 / 指纹变化 / v8 老用户都靠它，
+    # 只有补丁时才不用下它。缺了它，非 base_version 的用户就无法自动更新。
+    setup = find_setup(ver)
+
+    # 全量 zip 只是「安装包没编出来」时的兜底分发包。
+    # 更新器优先走 Inno 安装包（setup），有安装包时再传一份 1GB+ 的 zip
+    # 纯属浪费带宽，还会让 Release 页多一个没人下的资产。
+    if mode == "full" and setup is None:
         full_zip = os.path.join(out, "NFGraphic-Full-%s.zip" % ver)
-        print("打包全量包（1.6GB，约 1-2 分钟）…")
+        print("打包全量包（约 1.1GB，1-2 分钟）…")
         t = time.time()
         with zipfile.ZipFile(full_zip, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
             for dirpath, dirnames, filenames in os.walk(PKG_DIR):
@@ -178,9 +183,7 @@ def build(force_full: bool = False) -> dict:
         man["installer"] = {"name": os.path.basename(full_zip),
                             "size": os.path.getsize(full_zip),
                             "sha256": _sha(full_zip)}
-    # 安装包每次都要带：跨版本 / 指纹变化 / v8 老用户都靠它，
-    # 只有补丁时才不用下它。缺了它，非 base_version 的用户就无法自动更新。
-    setup = find_setup(ver)
+
     if setup:
         man["setup"] = {"name": SETUP_ASSET,
                         "size": os.path.getsize(setup),

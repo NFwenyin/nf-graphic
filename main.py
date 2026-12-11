@@ -46,8 +46,8 @@ _EXPORT_FORMATS = {
     "red": ["PNG"],
     "blue": ["PNG"],
     "qr": ["PNG"],
-    # 身份证：既能出单张图片，也能出整本 A4 排版 PDF（默认 PDF）
-    "id": ["PDF", "JPG", "JPEG", "PNG", "BMP", "WEBP", "TIFF"],
+    # 身份证：既能出单张图片，也能出整本 A4 排版 PDF（默认 JPG，需要排版时切 PDF）
+    "id": ["JPG", "PDF", "JPEG", "PNG", "BMP", "WEBP", "TIFF"],
     # 证件照：单张图片或整批 PDF（默认 JPG）
     "idphoto": ["JPG", "PDF", "JPEG", "PNG", "BMP", "WEBP", "TIFF"],
 }
@@ -312,7 +312,7 @@ class CommandBar(QWidget):
         """切页时重建格式下拉：只保留该页支持的格式，其余不出现。
 
         每页各自记住上次选过的格式；第一次进这页、或上次选的不是本页支持的格式，
-        就回到该页默认值（列表首位：身份证 PDF、证件照 JPG、抠图 PNG）。
+        就回到该页默认值（列表首位：身份证 JPG、证件照 JPG、抠图 PNG）。
         不会把上一页的格式串到这一页来。
         """
         items = export_formats(key)

@@ -1,4 +1,4 @@
-; ⚠ 编译前必须先把新打包产物同步到 dist_release，
+﻿; ⚠ 编译前必须先把新打包产物同步到 dist_release，
 ;   否则安装包里装的是上一次的 exe。
 ;   v9.1.0 / 9.1.1 / 9.1.2 三个安装包就是因此全是旧文件。
 ;   打包后必须把 dist_xxx\NF Graphic v9 整个目录拷到 dist_release\ 下。
@@ -16,7 +16,7 @@
 ;   5. 卸载旧版由 Inno 的 [InstallDelete]/自动识别处理，无需手写。
 
 #define MyAppName "NF Graphic"
-#define MyAppVersion "9.1.42"
+#define MyAppVersion "9.1.43"
 #define MyAppPublisher "NFwenyin"
 #define MyAppExeName "NF Graphic.exe"
 #define MySourceDir "E:\NF Graphic\v9\dist_release\NF Graphic v9"
@@ -31,7 +31,7 @@ DefaultDirName=D:\Program Files\{#MyAppName}
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
 OutputDir=E:\NF Graphic\v9\out_installer
-OutputBaseFilename=NF Graphic v9.1.42 安装版
+OutputBaseFilename=NF Graphic v9.1.43 安装版
 SetupIconFile={#MyAppIcon}
 Compression=lzma2/max
 SolidCompression=yes

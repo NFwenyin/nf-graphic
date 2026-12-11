@@ -238,14 +238,6 @@ def theme() -> dict:
     return THEMES[_THEME_IDX]
 
 
-def theme_names():
-    return [t["name"] for t in THEMES]
-
-
-def theme_name(i: int = None) -> str:
-    return THEMES[_THEME_IDX if i is None else i]["name"]
-
-
 _HEX_RE = re.compile(r"#[0-9A-Fa-f]{6}")
 
 
@@ -304,10 +296,6 @@ def apply_theme(idx: int, repaint: bool = True):
                 w.update()
         theme_bus.changed.emit(_THEME_IDX)
     return _THEME_IDX
-
-
-def next_theme() -> int:
-    return apply_theme(_THEME_IDX + 1)
 
 
 # ---------------------------------------------------------------- 主题记忆
@@ -376,6 +364,32 @@ def reset_ui_config():
         pass
 
 
+# ---------------------------------------------------------------- 文件名
+def unique_name(directory: str, name: str) -> str:
+    """同目录同名时在扩展名前加 _2、_3…（page_id / page_idphoto 共用）。"""
+    out = os.path.join(directory, name)
+    if not os.path.exists(out):
+        return out
+    root, ext = os.path.splitext(name)
+    for i in range(2, 1000):
+        p = os.path.join(directory, "%s_%d%s" % (root, i, ext))
+        if not os.path.exists(p):
+            return p
+    return out
+
+
+def unique_path(path: str) -> str:
+    """同路径同名时在扩展名前加 (1)、(2)…（page_pdf / page_stamp 共用）。"""
+    if not os.path.exists(path):
+        return path
+    root, ext = os.path.splitext(path)
+    i = 1
+    while True:
+        p = "%s(%d)%s" % (root, i, ext)
+        if not os.path.exists(p):
+            return p
+        i += 1
+
 
 # ---------------------------------------------------------------- 图像转换
 def pil_to_pix(img: Image.Image) -> QPixmap:
@@ -384,21 +398,6 @@ def pil_to_pix(img: Image.Image) -> QPixmap:
     data = img.tobytes("raw", "RGBA")
     qimg = QImage(data, img.width, img.height, img.width * 4, QImage.Format.Format_RGBA8888)
     return QPixmap.fromImage(qimg.copy())
-
-
-def pix_rounded(pix: QPixmap, radius: int) -> QPixmap:
-    if pix.isNull():
-        return pix
-    out = QPixmap(pix.size())
-    out.fill(Qt.GlobalColor.transparent)
-    p = QPainter(out)
-    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-    path = QPainterPath()
-    path.addRoundedRect(QRectF(0, 0, pix.width(), pix.height()), radius, radius)
-    p.setClipPath(path)
-    p.drawPixmap(0, 0, pix)
-    p.end()
-    return out
 
 
 # ---------------------------------------------------------------- 矢量图标
@@ -801,13 +800,6 @@ class Hint(QLabel):
             self.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
 
 
-class SectionTitle(QLabel):
-    def __init__(self, text: str, parent=None):
-        super().__init__(text, parent)
-        self.setFont(f(13, 600))
-        self.setStyleSheet("color:%s;background:transparent;" % T.TEXT)
-
-
 class ElideLabel(QLabel):
     """宽度固定时自动省略号收尾，避免长文件名把布局挤歪。"""
 
@@ -962,9 +954,6 @@ class NavStrip(QWidget):
         self._ch.insertWidget(0, pad)
         return pad
 
-    def set_note(self, t: str):
-        self.note.setText(t)
-        return self.note
 
     def left(self, w):
         """左栏控件（靠中栏一侧对齐）。"""
@@ -1159,10 +1148,6 @@ class Segment(QWidget):
             self.update()
             self.changed.emit(i)
 
-    def set_options(self, options):
-        self._opts = list(options)
-        self._cur = min(self._cur, max(0, len(self._opts) - 1))
-        self.update()
 
     def _rects(self):
         n = max(1, len(self._opts))
@@ -1543,13 +1528,6 @@ class CheckRow(QWidget):
         p.end()
 
 
-class Divider(QFrame):
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setFixedHeight(1)
-        self.setStyleSheet("background:%s;border:none;" % T.BORDER)
-
-
 class ScrollBar(QWidget):
     """自绘细滚动条（8px 轨道 + 圆角滑块）：与设计稿的浅色界面一致。
 
@@ -1584,8 +1562,6 @@ class ScrollBar(QWidget):
         self._pos, self._page = pos, page
         self.update()
 
-    def needed(self) -> bool:
-        return self._page < 0.999
 
     # ---------- 几何
     def _track(self) -> QRectF:
@@ -2400,9 +2376,6 @@ class TwoUpCanvas(QWidget):
         self._update_bars()
         self.update()
 
-    def set_titles(self, left: str, right: str):
-        self._lt, self._rt = left, right
-        self.update()
 
     def paintEvent(self, e):
         p = QPainter(self)
@@ -2482,32 +2455,6 @@ class TwoUpCanvas(QWidget):
             p.drawPixmap(tr.toRect(), pix)
             p.setClipping(False)
         p.end()
-
-
-class PageHeader(QWidget):
-    """页面顶部标题条：模块名 + 副标题 + 右侧操作区。"""
-
-    def __init__(self, title: str, subtitle: str = "", parent=None):
-        super().__init__(parent)
-        self.setFixedHeight(48)
-        h = QHBoxLayout(self)
-        h.setContentsMargins(20, 0, 16, 0)
-        h.setSpacing(10)
-        t = QLabel(title)
-        t.setFont(f(16, 600))
-        t.setStyleSheet("color:%s;background:transparent;" % T.TEXT)
-        h.addWidget(t)
-        if subtitle:
-            s = QLabel(subtitle)
-            s.setFont(f(12))
-            s.setStyleSheet("color:%s;background:transparent;" % T.TEXT_HINT)
-            h.addWidget(s)
-        h.addStretch(1)
-        self.actions = h
-
-    def add_action(self, w: QWidget):
-        self.actions.addWidget(w)
-        return w
 
 
 # ---------------------------------------------------------------- 进度与色块
@@ -2744,7 +2691,6 @@ class ThemeSwatch(QWidget):
         draw_icon(p, "theme", QRectF((self.width() - s) / 2, (self.height() - s) / 2, s, s),
                   c(T.INK_FG), 1.5)
         p.end()
-
 
 def fit_label_columns(root) -> int:
     """把一页里所有 Row 的标签列收成「最宽标签」的宽度。

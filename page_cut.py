@@ -43,7 +43,7 @@ class CutPage(DocToolPage):
     def __init__(self, state, status, key: str, parent=None):
         super().__init__(state, status, parent)
         self.key = key
-        spec = engine().SealStamper._CUT_SPECS[key]
+        spec = engine()._CUT_SPECS[key]
         self.title = spec[0]
         self.tag, self.channel, self.default_tol, self.extra = spec[1]
         self.use_presets = self.extra.get("use_presets", True)
@@ -264,10 +264,6 @@ class CutPage(DocToolPage):
             return SIZE_PRESETS[i][1], SIZE_PRESETS[i][0]
         return 0.0, "原图大小"
 
-    def _mm(self):
-        """当前选中项的目标毫米数（兼容旧接口）。"""
-        it = self._current()
-        return self._mm_of(it) if it is not None else (0.0, "原图大小")
 
     # ------------------------------------------------------------ 列表
     def _current(self):

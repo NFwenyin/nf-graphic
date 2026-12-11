@@ -1,10 +1,25 @@
 # NF Studio v9 · 验收测试报告
 
-- 当前版本：**v9.1.42**
-- 交付物：`E:\NF Graphic\preview_9.1.42\NF Graphic.exe`（one-folder 打包）
-- 引擎：`v9\nf_engine.py`（PySide6 外壳 + 原引擎，业务算法持续演进）
-- 最近测试日期：**2026-12-10**
+- 当前版本：**v9.1.43**
+- 交付物：`E:\NF Graphic\preview_9.1.43\NF Graphic.exe`（one-folder 打包，约 1.1 GB）
+- 引擎：`v9\nf_engine.py`（PySide6 外壳 + 纯引擎，9.1.43 起已移除 v8 遗留 Tk 界面）
+- 最近测试日期：**2026-12-11**
 - 测试方式：真实资料驱动**真实 UI 路径**（脚本化注入，仅拦截模态框，不改业务分支）
+
+---
+
+## 〇之四、v9.1.43：全代码技术债审计 + 引擎瘦身 + 身份证默认 JPG
+
+| 项 | 内容 |
+|---|---|
+| 引擎瘦身 | `nf_engine.py` **9252 → 2802 行**：删除 v8 遗留的整套 Tk 界面（`SealStamper` 3040 行、`SealCutPage` 467、`IdCopyPage` 764、`IdPhotoPage` 1806、`main()` 18）——v9 只用其中 `_CUT_SPECS`，已提升为模块级常量 |
+| 依赖瘦身 | 删掉 `tkinter` / `ImageTk` / `_FEATURE_GUIDE` / Tk 色板 C_*；PyInstaller 的 hiddenimports 同步去掉 tk 系，打包产物 1.6 GB → **1.1 GB**（`_tk_data` 45 MB + `_tcl_data` 416 MB 不再进包） |
+| 死代码 | 引擎侧 18 个零引用函数；UI 侧 `theme_names` / `theme_name` / `next_theme` / `pix_rounded` / `SectionTitle` / `Divider` / `PageHeader` / `pair_row` / `dir_fingerprint` 与 12 个零引用方法（`set_note` `set_options` `needed` `set_titles` `_mm` `_vline` `export_pdf` `on_global_changed` `_sync_nav_buttons_legacy` `reset_defaults` `add_footer_button` `_rebuild` `_group_of` `group_boxes` `_kv`） |
+| 去重 | `_unique` 四份实现收敛为 `nfcore.unique_name` / `nfcore.unique_path`（两套命名规则各自保留，输出文件名不变） |
+| 隐患修复 | `page_idphoto` 肤色校准完成时的 `%` 格式化占位符与参数不匹配（3 参 2 占位）→ 批次校准一结束就抛 TypeError，已修 |
+| 规范 | `make_icon` 无用导入、`page_pdf` 三处 `l` 单字母变量改 `left`/`right`；ruff `F/E9` 全绿 |
+| 功能变更 | 身份证抠图默认导出格式 **PDF → JPG**（顶栏「格式」首位；仍需 A4 排版 PDF 时手动切 PDF） |
+| 回归 | 八页面离屏渲染、证件照双路线出图 (295×413)、盖章 PDF、骑马钉、拆分、红/蓝章抠图 PNG、身份证导出 JPG 全部通过；打包 exe 的 `--shot` / `--selftest` 同样通过 |
 
 ---
 

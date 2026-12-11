@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (
 
 from nfcore import (
     T, CanvasView, Section as Card, CheckRow, ComboField, FlatButton, Hint,
-    InlineHint, NumField, SwatchRow, engine, f, pil_to_pix, style_box,
+    InlineHint, NumField, SwatchRow, engine, f, pil_to_pix, style_box, unique_name,
 )
 from page_id import ThumbGrid
 from page_pdf import DocToolPage
@@ -167,9 +167,6 @@ class IdPhotoPage(DocToolPage):
     def _on_global_changed(self):
         self._push_status()
 
-    def on_global_changed(self):
-        """主窗口切页/改全局设置时可调用（与 _on_global_changed 等价）。"""
-        self._push_status()
 
     # ------------------------------------------------------------ 组件
     def _nav_bar(self) -> QWidget:
@@ -1163,8 +1160,7 @@ class IdPhotoPage(DocToolPage):
             % (done, os.path.basename(ref["name"]), max(0.0, dev_max))
             if done else "肤色校准：本批肤色已一致，无需调整。")
         self.tone_hint.setText(
-            ("对齐 %d 张 · 偏差 %.1f"
-             % (done, os.path.basename(ref["name"])[:12], max(0.0, dev_max)))
+            ("对齐 %d 张 · 偏差 %.1f" % (done, max(0.0, dev_max)))
             if done else "本批已一致，无需调整")
         # 校准结果要同步到缩略图：否则缩略图还是未校准的样子，看起来像"没反应"
         self._fill_grid(force=True)
@@ -1398,12 +1394,4 @@ class IdPhotoPage(DocToolPage):
 
     @staticmethod
     def _unique(directory, name):
-        out = os.path.join(directory, name)
-        if not os.path.exists(out):
-            return out
-        root, ext = os.path.splitext(name)
-        for i in range(2, 1000):
-            p = os.path.join(directory, "%s_%d%s" % (root, i, ext))
-            if not os.path.exists(p):
-                return p
-        return out
+        return unique_name(directory, name)

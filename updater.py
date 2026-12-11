@@ -19,7 +19,7 @@ import tempfile
 import time
 import zipfile
 
-APP_VERSION = "9.1.42"
+APP_VERSION = "9.1.43"
 
 GITHUB_OWNER = "NFwenyin"
 GITHUB_REPO = "nf-graphic"
@@ -165,29 +165,6 @@ def sha256_of(path: str) -> str:
     return h.hexdigest()
 
 
-def dir_fingerprint(root: str) -> str:
-    """目录指纹：只统计 _internal 里「与 exe 版本绑定」的东西会变的可能。
-
-    这里刻意做成「路径 + 大小」的哈希，不读文件内容 —— 1.6GB 每次算全内容
-    要十几秒，而大小变化足以判定依赖是否被替换（换依赖必然大小变）。
-    """
-    h = hashlib.sha256()
-    base = os.path.join(root, "_internal")
-    if not os.path.isdir(base):
-        return ""
-    for dirpath, dirnames, filenames in os.walk(base):
-        dirnames.sort()
-        for name in sorted(filenames):
-            p = os.path.join(dirpath, name)
-            rel = os.path.relpath(p, base).replace("\\", "/")
-            try:
-                sz = os.path.getsize(p)
-            except OSError:
-                continue
-            h.update(("%s:%d\n" % (rel, sz)).encode("utf-8"))
-    return h.hexdigest()
-
-
 # ---------------------------------------------------------------- 下载
 def download(urls, dest: str, size_hint: int = 0, progress=None) -> bool:
     """多通道流式下载，逐通道最多 2 次，带进度回调。
@@ -329,7 +306,6 @@ rem 延迟自删（此时本脚本已被 cmd 读完，可以安全删除）
 
 def rollout_log_path() -> str:
     return os.path.join(UPDATE_DIR, "rollout.log")
-
 
 
 def run_detached(args, cwd=None) -> bool:

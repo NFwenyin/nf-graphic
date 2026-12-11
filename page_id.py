@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
 
 from nfcore import (
     T, CheckRow, FlatButton, NumField,
-    engine, f, pil_to_pix, style_box,
+    engine, f, pil_to_pix, style_box, unique_name,
 )
 from page_pdf import DocToolPage
 
@@ -36,8 +36,7 @@ HEAD_H = 34                                  # 三栏标题位高度：导出按
 DEFAULT_GAP = 50.0                           # 正反面上下间距默认值（与 v8 一致）
 
 # 导出格式：与 v8 同一套清单，默认 JPG（v8 默认值）
-FMT_ITEMS = ("PDF", "JPG", "JPEG", "BMP", "WEBP", "TIF", "TIFF", "PNG")
-FMT_DEFAULT = 1
+FMT_ITEMS = ("JPG", "PDF", "JPEG", "BMP", "WEBP", "TIF", "TIFF", "PNG")
 
 
 # ---------------------------------------------------------------- 颜色取值
@@ -506,11 +505,6 @@ class IdPage(DocToolPage):
         self._sync_controls()
 
     # ------------------------------------------------------------ 界面
-    def _vline(self) -> QFrame:
-        v = QFrame()
-        v.setFixedSize(1, 20)
-        v.setStyleSheet("background:%s;border:none;" % T.BORDER)
-        return v
 
     def _build_ui(self):
         # 三栏：按钮直接嵌进各栏标题位，去掉窗口标题文字；
@@ -1019,8 +1013,8 @@ class IdPage(DocToolPage):
     # ------------------------------------------------------------ 导出
     def _fmt(self) -> str:
         """导出格式统一取顶栏下拉（本页支持 PDF + 各种图片）。"""
-        t = getattr(self.state, "export_fmt", "PDF")
-        return t if t in FMT_ITEMS else "PDF"
+        t = getattr(self.state, "export_fmt", "JPG")
+        return t if t in FMT_ITEMS else "JPG"
 
     def _dpi_value(self) -> int:
         """顶栏 DPI → 整数；「原图」或非法值返回 0（表示按原图估算）。"""
@@ -1186,9 +1180,6 @@ class IdPage(DocToolPage):
             left="已导出 %d 页 %s（%d DPI）：%s"
                  % (len(canvases), fmt, dpi, os.path.basename(outs[0])))
 
-    def export_pdf(self):
-        """兼容旧调用名（顶部「导出文件」实际走 export()）。"""
-        self.export_layout()
 
     def export(self):
         """顶栏「导出文件」派发入口：本页导出整本 A4 排版。"""
@@ -1196,12 +1187,4 @@ class IdPage(DocToolPage):
 
     @staticmethod
     def _unique(directory, name):
-        out = os.path.join(directory, name)
-        if not os.path.exists(out):
-            return out
-        root, ext = os.path.splitext(name)
-        for i in range(2, 1000):
-            p = os.path.join(directory, "%s_%d%s" % (root, i, ext))
-            if not os.path.exists(p):
-                return p
-        return out
+        return unique_name(directory, name)

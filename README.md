@@ -2,7 +2,7 @@
 
 面向图文快印与办公场景的 Windows 桌面工具（Python + PySide6 + PyInstaller + Inno Setup）。
 
-当前版本：**v9.1.42**
+当前版本：**v9.1.43**
 
 ## 功能模块
 
@@ -44,7 +44,7 @@
 | `updater.py` | 自动更新模块 |
 | `release.py` | 发布辅助脚本（打包 / 建 Release / 上传资产） |
 | `NF Studio v9.spec` | PyInstaller 打包描述 |
-| `NF Graphic v9.1.42 安装脚本.iss` | Inno Setup 安装脚本 |
+| `NF Graphic v9.1.42 安装脚本.iss`（文件名保留，内部版本已指向 9.1.43） | Inno Setup 安装脚本 |
 
 > 模型文件（ONNX，约 500 MB+）与运行时（ODAFileConverter、字体）体积超出仓库限制，
 > 不进入 Git 仓库，随 Release 安装包分发。
@@ -56,4 +56,4 @@ python -m PyInstaller --noconfirm "NF Studio v9.spec"
 "C:\Program Files\Inno Setup 7\ISCC.exe" "NF Graphic v9.1.42 安装脚本.iss"
 ```
 
-产物：`dist_vXXXX\NF Graphic v9\`（one-folder），安装包为 `NF Graphic v9.1.42 安装版.exe`。
+产物：`dist_vXXXX\NF Graphic v9\`（one-folder，9.1.43 起约 1.1 GB；旧版含 Tk 运行时为 1.6 GB），安装包为 `NF Graphic v9.1.43 安装版.exe`。

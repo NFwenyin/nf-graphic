@@ -5,7 +5,6 @@
 （对应界面主色 INK #2C3138），红色只作点缀，这样在浅色和深色任务栏上都立得住。
 """
 import os
-import sys
 
 from PIL import Image, ImageDraw, ImageFont
 
